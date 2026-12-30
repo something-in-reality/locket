@@ -13,10 +13,9 @@
 #   file that the daemon writes, for every user. For a Unix socket, the `sshd` of macOS can't begin a session, as its audit
 #   needs the address of the peer.
 {
-  package,
+  packages,
   # The encrypted secrets, by their paths in `/run/secrets`.
   secrets,
-  ...
 }:
 {
   config,
@@ -25,7 +24,8 @@
   ...
 }:
 let
-  daemon = "${lib.getExe' package "locket"} host";
+  daemon = "${lib.getExe' packages.default "locket"} host";
+  launcher = lib.getExe packages.launcher;
   credential = "/var/lib/locket/credential";
   sshd = {
     SockNodeName = "127.0.0.1";
@@ -54,12 +54,6 @@ in
 {
   imports = [ ./host-options.nix ];
 
-  options.services.locket.launcher = lib.mkOption {
-    type = lib.types.path;
-    default = "/usr/bin/env";
-    description = "The program that starts an activation and the backup, whose commands are its arguments. macOS grants Full Disk Access to it, by its path and its signature or hash.";
-  };
-
   config = {
     launchd.daemons.locket = {
       script = ''
@@ -76,7 +70,7 @@ in
 
     # The same in every system, so that an activation does not end it.
     launchd.daemons.locket-switch.serviceConfig.ProgramArguments = [
-      config.services.locket.launcher
+      launcher
       "/bin/sh"
       "-c"
       "cd /var/lib/locket && { touch activating && ${config.system.profile}/activate && rm activating; } > /var/log/locket-switch.log 2>&1"
@@ -97,7 +91,7 @@ in
     environment.systemPackages = lib.mkIf (config.services.locket.state != [ ]) [ restic ];
     launchd.daemons.restic-backups-state = lib.mkIf (config.services.locket.state != [ ]) {
       serviceConfig.ProgramArguments = [
-        config.services.locket.launcher
+        launcher
         "${backup}"
       ];
       serviceConfig.StartCalendarInterval = [ { Minute = 0; } ];

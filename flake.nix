@@ -11,6 +11,9 @@
       url = "github:feel-co/hjem";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Builds the launcher of a Mac. Another revision is another program for macOS, to which it has not given Full Disk
+    # Access.
+    launcher-nixpkgs.url = "github:nixos/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
     crane.url = "github:ipetkov/crane";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -132,6 +135,7 @@
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           image-google-cloud = (import ./nix/image.nix { inherit self pkgs; }).config.system.build.image;
         }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin (import ./nix/mac.nix { inherit self pkgs; })
       );
       checks = each (
         pkgs:

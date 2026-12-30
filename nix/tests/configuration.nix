@@ -75,6 +75,11 @@ let
       expr = (value hosts "hosts" "workstation").secrets;
       expected = { };
     };
+    # r[macos.launcher]
+    testLauncher = {
+      expr = self.packages.aarch64-darwin.launcher.outPath;
+      expected = "/nix/store/hnnci4l8zkipqq4a1zsj6lv6xifaaf5a-locket-launcher";
+    };
     testHome = {
       expr = lib.mapAttrs (
         _: host: lib.attrNames host.config.hjem.users.alice.files

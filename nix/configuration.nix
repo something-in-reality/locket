@@ -93,11 +93,20 @@ let
       ++ map (imported name "modules") host.modules
       ++ map (imported name "users") host.users
       ++ [
-        (import (if isDarwin host then ./darwin.nix else ./host.nix) {
-          package = self.packages.${host.platform}.default;
-          secrets = secretsOf host;
-          inherit (host) public;
-        })
+        (
+          let
+            packages = self.packages.${host.platform};
+            secrets = secretsOf host;
+          in
+          if isDarwin host then
+            import ./darwin.nix { inherit packages secrets; }
+          else
+            import ./host.nix {
+              package = packages.default;
+              inherit secrets;
+              inherit (host) public;
+            }
+        )
       ]
       ++ lib.optional ((config.google-cloud.machines or { }) ? ${name}) ./google-cloud.nix
       ++ lib.optional (!isDarwin host) ./state.nix
