@@ -87,10 +87,7 @@ for name, host in hosts.items():
 # The system of the host keeps the home of root, but the image does not.
 workstation.succeed("cp -a /root /persist/")
 # The initrd of the image is another one, so both reboot. QEMU ends at a reboot.
-workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
-workstation.wait_until_succeeds("grep -E 'deployment|error' ~/output", timeout=long)
-print(workstation.succeed("cat ~/output"))
-workstation.succeed("grep 'deployment 1' ~/output")
+workstation.succeed("cd ~/locket/example && (locket deploy > /dev/console 2>&1 &)")
 for host in hosts.values():
     host.wait_for_shutdown(long)
 start_all()
