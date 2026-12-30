@@ -305,7 +305,7 @@ async fn a_field_that_does_not_exist_is_named() {
         (
             "google-cloud",
             misspelled,
-            "machines.server.snapshot: unknown field `snapshot`, expected one of `type`, `disk`, \
+            "machines.server.snapshot: unknown field `snapshot`, expected one of `name`, `type`, `disk`, \
             `snapshots`, `allowed`",
         ),
         ("google-cloud", wrong, "machines.server.disk: invalid type"),
@@ -399,6 +399,62 @@ async fn a_machine_is_deleted_by_name() {
     let after = ["- machine/server", &kept[1], "- address/server", "- firewall/server"];
     assert_eq!(lines[..4], after);
     assert_eq!(server.get("zones/us-central1-a/disks/server")["sizeGb"], "30");
+}
+
+// r[provider.data] r[provider.repeat]
+#[tokio::test(start_paused = true)]
+async fn a_machine_can_have_another_name_than_its_host() {
+    let (server, zone) = (Server::default(), "us-central1-a");
+    let none = Run::new("google-cloud", project(zone, "small", 20, &[]));
+    assert_eq!(none.deploy(&server).await, ["+ bucket/log"]);
+    let mut resources = project(zone, "small", 20, &["server"]);
+    resources["machines"]["server"]["name"] = "lab-server".into();
+    let mut run = Run::new("google-cloud", resources);
+    assert!(run.deploy(&server).await.contains(&"+ machine/lab-server".to_owned()));
+    let path =
+        |end: &str| server.state().into_keys().find(|path| path.ends_with(end)).unwrap_or_default();
+    let machine_path = path("/instances/lab-server");
+    assert_eq!(server.get(&machine_path)["metadata"]["items"][0]["value"], CREDENTIAL);
+
+    // The machine of a host that the log knows, which was made by another program.
+    server.insert("storage/v1/b/log/o/manifest", json!({}));
+    run.hosts = vec!["server".to_owned()];
+    let schedule_path = path("/resourcePolicies/lab-server");
+    let mut schedule = server.get(&schedule_path);
+    schedule["snapshotSchedulePolicy"]["schedule"]["dailySchedule"]["startTime"] = "05:00".into();
+    server.insert(&schedule_path, schedule);
+    let data_path = path("/disks/lab-server").replace("/lab-server", "/lab-data");
+    let data = format!("https://www.googleapis.com/{data_path}");
+    server.insert(&data_path, json!({ "name": "lab-data", "sizeGb": "50", "selfLink": data }));
+    let mut machine = server.get(&machine_path);
+    machine["deletionProtection"] = true.into();
+    let data = json!({ "source": data, "deviceName": "data", "autoDelete": true });
+    machine["disks"].as_array_mut().unwrap().push(data.clone());
+    server.insert(&machine_path, machine.clone());
+    let other = "! disk/lab-data  is not declared";
+    assert_eq!(run.run(&server, true).await.0, [other]);
+    assert_eq!(run.deploy(&server).await, [other]);
+
+    machine["tags"]["items"] = json!(["http-server"]);
+    machine["disks"][0]["autoDelete"] = true.into();
+    server.insert(&machine_path, machine);
+    let firewall_path = path("/firewalls/lab-server");
+    let mut firewall = server.get(&firewall_path);
+    firewall["allowed"] = json!([{ "IPProtocol": "tcp", "ports": ["22"] }]);
+    server.insert(&firewall_path, firewall);
+    let lines = [
+        r#"~ firewall/lab-server  allowed [{"IPProtocol":"tcp","ports":["22"]}] -> [{"IPProtocol":"tcp","ports":["22","443"]}]"#,
+        r#"~ machine/lab-server  tags ["http-server"] -> ["http-server","lab-server"]"#,
+        "~ machine/lab-server  autoDelete of persistent-disk-0 true -> false",
+        other,
+    ];
+    assert_eq!(run.run(&server, true).await.0, lines);
+    assert_eq!(run.deploy(&server).await, lines);
+    assert_eq!(server.get(&machine_path)["disks"][1], data);
+
+    run.resources = project(zone, "small", 20, &["server", "web"]);
+    run.resources["machines"]["web"]["name"] = "server".into();
+    assert_eq!(run.error(&server).await, "two of `machines` have the same name");
 }
 
 // r[provider.secret]
@@ -580,6 +636,11 @@ fn random_run(vendor: &'static str, random: &mut StdRng) -> Run {
             let names: Vec<_> = names.iter().map(String::as_str).collect();
             let disk = random.random_range(10..13);
             let mut project = project("us-central1-a", "small", disk, &names);
+            for (host, machine) in project["machines"].as_object_mut().into_iter().flatten() {
+                if random.random() {
+                    machine["name"] = format!("lab-{host}").into();
+                }
+            }
             if is_first {
                 for (_, machine) in project["machines"].as_object_mut().into_iter().flatten() {
                     machine["snapshots"] = 0.into();
@@ -672,7 +733,12 @@ async fn converge(vendor: &'static str, is_native: bool, random: &mut StdRng) {
     let other = empty();
     new.deploy(&other).await;
     let (state, expected) = (server.state(), other.state());
-    let differs = |path: &&String| state.get(*path) != expected.get(*path);
+    // What the last machine has used remains: the service account and its access.
+    let is_left = |path: &str| {
+        let is_account = path.contains("/serviceAccounts/") || path.ends_with("/iam");
+        is_account && !expected.contains_key(path)
+    };
+    let differs = |path: &&String| state.get(*path) != expected.get(*path) && !is_left(path);
     if let Some(path) = state.keys().chain(expected.keys()).find(differs) {
         assert_eq!(state.get(path), expected.get(path), "{path}");
     }

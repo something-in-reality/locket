@@ -33,6 +33,8 @@ pub struct Project {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Machine {
+    /// The name of the machine and of what belongs to it, by default that of the host.
+    name: Option<String>,
     /// The machine type, such as `c4a-standard-1`.
     #[serde(rename = "type")]
     ty: String,
@@ -58,7 +60,13 @@ const BUCKETS: &str = "storage/storage/v1/b";
 ///
 /// Returns why it can't continue.
 pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
-    let Project { id: project, zone, machines, .. } = of;
+    let Project { id: project, zone, .. } = of;
+    let machines = of.machines.iter();
+    let machines = machines.map(|(host, it)| (it.name.as_deref().unwrap_or(host), (host, it)));
+    let machines: BTreeMap<&str, _> = machines.collect();
+    if machines.len() < of.machines.len() {
+        return failed("two of `machines` have the same name".into());
+    }
     vendor.unfinished = |answer| {
         // https://docs.cloud.google.com/compute/docs/reference/rest/v1/zoneOperations/wait
         let is_running = answer["kind"] == "compute#operation" && answer["status"] != "DONE";
@@ -92,7 +100,7 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
         all(kind, &format!("{compute}/aggregated/{name}?fields={fields}"), "/items")
     };
     // r[provider.secret] The metadata of a machine contains the credential of its host.
-    let fields = "machineType,tags,disks(deviceName,autoDelete)";
+    let fields = "machineType,tags,disks(source,deviceName,autoDelete)";
     let instances = all("machine", "instances", fields)?;
     let disks = all("disk", "disks", "sizeGb,resourcePolicies")?;
     let addresses = all("address", "addresses", "address,status")?;
@@ -101,7 +109,7 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
     // The machines use the storage as this service account, and need no key.
     let accounts = format!("iam/v1/projects/{project}/serviceAccounts");
     let email = format!("locket@{project}.iam.gserviceaccount.com");
-    if vendor.get(&format!("{accounts}/{email}"))?.is_null() {
+    if !machines.is_empty() && vendor.get(&format!("{accounts}/{email}"))?.is_null() {
         let body = json!({ "accountId": "locket" });
         vendor.change("+ service-account/locket".into(), ("POST", &accounts, body))?;
     }
@@ -117,23 +125,27 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
         vendor.make(&buckets, name, &bucket.clone().into(), ("POST", &new_bucket))?;
     }
     let mut is_first = false;
-    if let Some(bucket) = &of.log {
+    if let Some(bucket) = of.log.as_ref().filter(|_| !machines.is_empty()) {
         permit(vendor, bucket, &format!("serviceAccount:{email}"))?;
         let objects = vendor.get(&format!("{BUCKETS}/{bucket}/o?maxResults=1"))?;
         is_first = objects["items"][0].is_null() && objects["nextPageToken"].is_null();
     }
     let regional = format!("{compute}/regions/{region}");
     let policies = format!("{regional}/resourcePolicies");
-    let is_open = |name: &str| machines.get(name).is_some_and(|it| !it.allowed.is_empty());
-    let has_schedule = |name: &str| machines.get(name).is_some_and(|it| it.snapshots > 0);
-    for (name, Machine { allowed, snapshots, .. }) in machines {
+    let is_open = |name: &str| machines.get(name).is_some_and(|(_, it)| !it.allowed.is_empty());
+    let has_schedule = |name: &str| machines.get(name).is_some_and(|(_, it)| it.snapshots > 0);
+    for (&name, (_, Machine { allowed, snapshots, .. })) in &machines {
         if is_open(name) {
             let rule = json!({ "name": name, "targetTags": [name], "allowed": allowed });
             vendor.make(&firewalls, name, &rule, ("POST", &new_firewall))?;
         }
         if has_schedule(name) {
+            // The time of a schedule that exists is not declared.
+            let at = "/snapshotSchedulePolicy/schedule/dailySchedule/startTime";
+            let start = schedules.present.get(name).and_then(|it| it.fields.pointer(at)?.as_str());
+            let daily = json!({ "daysInCycle": 1, "startTime": start.unwrap_or("00:00") });
             let schedule = json!({ "name": name, "snapshotSchedulePolicy": {
-                "schedule": { "dailySchedule": { "daysInCycle": 1, "startTime": "00:00" } },
+                "schedule": { "dailySchedule": daily },
                 "retentionPolicy": { "maxRetentionDays": snapshots } } });
             vendor.make(&schedules, name, &schedule, ("POST", &policies))?;
         }
@@ -141,8 +153,8 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
 
     // The log answers only when its host has a machine.
     let mut names: Vec<_> = machines.iter().collect();
-    names.sort_by_key(|(name, _)| !of.log_hosts.contains(name));
-    for (name, Machine { ty, disk: size, .. }) in names {
+    names.sort_by_key(|(_, (host, _))| !of.log_hosts.contains(host));
+    for (&name, &(host, Machine { ty, disk: size, .. })) in names {
         let machine_type = format!("zones/{zone}/machineTypes/{ty}");
         let schedule = has_schedule(name)
             .then(|| format!("projects/{project}/regions/{region}/resourcePolicies/{name}"));
@@ -152,6 +164,7 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
                 return failed(format!("`{name}` is `{now}`: declare it so, or change it"));
             }
             tag(vendor, name, present)?;
+            keep_disks(vendor, name, present, &format!("/disks/{name}"))?;
         }
         if let Some(disk) = disks.present.get(name) {
             apply_disk(vendor, name, disk, *size, schedule.as_deref())?;
@@ -170,16 +183,16 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
         // address without a machine is that of one that Locket has made and the user has deleted.
         let address = addresses.present.get(name);
         let is_new = is_first || address.is_some_and(|it| it.fields["status"] == "RESERVED");
-        if !is_new && (of.log_hosts.contains(name) || vendor.hosts()?.contains(name)) {
+        if !is_new && (of.log_hosts.contains(host) || vendor.hosts()?.contains(host)) {
             return failed(format!(
-                "`{name}` has a machine elsewhere: declare none in this project"
+                "`{host}` has a machine elsewhere: declare none in this project"
             ));
         }
         let new = format!("{regional}/addresses");
         vendor.make(&addresses, name, &json!({ "name": name }), ("POST", &new))?;
         let address = vendor.get(&format!("{new}/{name}"))?["address"].take();
         let scope = "https://www.googleapis.com/auth/devstorage.read_write";
-        let credential = format!("locket:credential/{name}");
+        let credential = format!("locket:credential/{host}");
         let body = json!({ "name": name, "machineType": machine_type,
             "tags": { "items": [name] },
             "disks": [{ "boot": true, "autoDelete": false, "initializeParams": {
@@ -197,7 +210,7 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
     let is_declared = |name: &str| machines.contains_key(name);
     for (name, machine) in instances.present.iter().filter(|(name, _)| !is_declared(name)) {
         if vendor.may_delete(&format!("machine/{name}")) {
-            release(vendor, machine)?;
+            keep_disks(vendor, name, machine, "")?;
         }
     }
     let has_machines = vendor.delete_others(&instances, true, is_declared)?;
@@ -238,14 +251,21 @@ fn tag(vendor: &mut Vendor, name: &str, machine: &Resource) -> Result<(), Stop> 
     vendor.change(line, ("POST", &format!("{}/setTags", machine.target), body)).map(drop)
 }
 
-/// Keeps the disks of a machine that is deleted.
+/// Keeps the disks of a machine whose URL ends with `end` when the machine is deleted.
 // r[provider.data]
-fn release(vendor: &mut Vendor, Resource { target, fields }: &Resource) -> Result<(), Stop> {
+fn keep_disks(
+    vendor: &mut Vendor,
+    name: &str,
+    Resource { target, fields }: &Resource,
+    end: &str,
+) -> Result<(), Stop> {
+    let has_end = |disk: &Value| disk["source"].as_str().is_some_and(|it| it.ends_with(end));
     let disks = fields["disks"].as_array().into_iter().flatten();
-    for disk in disks.filter(|disk| disk["autoDelete"] == true) {
-        let name = disk["deviceName"].as_str().unwrap_or_default();
-        let query = format!("setDiskAutoDelete?autoDelete=false&deviceName={name}");
-        vendor.send("POST", &format!("{target}/{query}"), Value::Null)?;
+    for disk in disks.filter(|disk| disk["autoDelete"] == true && has_end(disk)) {
+        let device = disk["deviceName"].as_str().unwrap_or_default();
+        let path = format!("{target}/setDiskAutoDelete?autoDelete=false&deviceName={device}");
+        let line = format!("~ machine/{name}  autoDelete of {device} true -> false");
+        vendor.change(line, ("POST", &path, Value::Null))?;
     }
     Ok(())
 }

@@ -52,7 +52,7 @@ What exists at a vendor is declared in the same way: the user declares the zone,
 The names and values of settings are those of the API of the vendor. The common ones have a default, which `locket diff` compares, and any other can be declared. One that is neither is not compared. A wrong name or type in the rest of the configuration is an error with its path:
 
 ```text
-error: the provider `google-cloud`: machines.server.snapshot: unknown field `snapshot`, expected one of `type`, `disk`, `snapshots`, `allowed`
+error: the provider `google-cloud`: machines.server.snapshot: unknown field `snapshot`, expected one of `name`, `type`, `disk`, `snapshots`, `allowed`
 ```
 
 The token of a provider is in `<provider>.secret` beside `flake.nix`, which `locket secret seal` writes:
@@ -216,25 +216,27 @@ An organization has `settings` and `members`. A user who is invited counts as a 
 
 ### Google Cloud
 
-The provider makes the service account `locket`, the bucket of `log.storage`, the access of this account to the bucket, and for each of `machines` an address, a firewall rule, a machine, and a schedule of snapshots if `snapshots` is not 0. The access is added to the policy of the bucket, whose other members remain. The machines use the bucket without a key, and their access is limited to Cloud Storage. By default, the firewall rule permits every port, since the firewall of the host decides, as on every other machine. A rule for all machines, such as those that a new project has, is not declared, so it is deleted.
+The provider makes the bucket of `log.storage`, and for each of `machines` an address, a firewall rule, a machine, and a schedule of snapshots if `snapshots` is not 0. If there is a machine, it also makes the service account `locket` and the access of this account to the bucket, which remain without a machine. The access is added to the policy of the bucket, whose other members remain. The machines use the bucket without a key, and their access is limited to Cloud Storage. By default, the firewall rule permits every port, since the firewall of the host decides, as on every other machine. A rule for all machines, such as those that a new project has, is not declared, so it is deleted.
 
-The disk of a machine has its name. It becomes larger when `disk` does. A new machine starts from the disk with its name if there is one, and otherwise from a new disk with `image`.
+The resources of a machine have its `name`, which is by default that of the host. A machine that has been made with another name is declared with it. Another disk that is attached to a machine is not declared, so it remains as it is.
+
+The disk of a machine remains when the machine is deleted. It becomes larger when `disk` does. A new machine starts from the disk with its name if there is one, and otherwise from a new disk with `image`, which is the image of every host of its platform ([RFC 0004](0004-state.md)). The host imports `nixosModules.disk`, which describes the disk of the image. A machine with another disk declares its file systems.
 
 > `r[provider.identity]` Locket MUST NOT make a machine for a host that has or can have one elsewhere.
 
-A second machine would have the key of the host, and that of the log host would also open the log, which takes it from the first. Whether a host answers at the moment decides nothing. Locket makes a machine for a host if the project contains no machine and no disk with its name in another zone, and one of these holds:
+A second machine would have the key of the host, and that of the log host would also open the log, which takes it from the first. Whether a host answers at the moment decides nothing. Locket makes a machine for a host if the project contains no machine and no disk with the name of the machine in another zone, and one of these holds:
 
 1. The storage of the log contains no object. The log has then never been opened, so no host has joined the locket.
-2. The project contains an address with the name of the host that no machine uses. Locket has made the machine before, and the user has deleted it, or the previous deployment was interrupted.
+2. The project contains an address with the name of the machine that no machine uses. Locket has made the machine before, and the user has deleted it, or the previous deployment was interrupted.
 3. The host is not the log host, and the log contains neither `connected/<host>` nor `switched/<host>`.
 
 In every other case `locket deploy` ends with an error, and has made no machine for the host. For the second condition, a user who moves a host from Google Cloud to another place also removes it from `machines`. For the first one, the log of a host in `machines` has to be in a bucket, since a log in a directory cannot be seen from outside.
 
 | Situation | Result |
 |---|---|
-| A server exists elsewhere, or its machine has another name, and somebody declares it in `machines` | An error, also while it is down. |
+| A server exists elsewhere, or its machine has another `name` than the declared one | An error, also while it is down. |
 | `zone`, or the type of a machine, is changed | An error that names what is present. The user changes the type in Google Cloud, or deletes the machine, and the next deployment makes it as declared. A disk stays in its zone. |
-| `project` is changed | An error: the new project has no address with the name of the host, or its account cannot read the bucket. |
+| `project` is changed | An error: the new project has no address with the name of the machine, or its account cannot read the bucket. |
 | The log host is down, and another host is new in `machines` | `locket deploy` waits for the log. |
 | `log.storage` is changed | A second, empty bucket. No host uses it until its credential is replaced (RFC 0001, "Hosts"). |
 | A machine is no longer declared | It remains until `--delete` names it. |
@@ -243,7 +245,7 @@ One case remains. An empty storage is that of a new locket. If a server runs els
 
 ### The credential of a machine
 
-The metadata of an instance contains the credential of the host, and the image writes it to the boot partition at its first start. Every process of a machine can read the metadata, and with it also obtain a token for the bucket. The image and the systems of the hosts at Google Cloud therefore contain this rule of nftables from the first start:
+The metadata of an instance contains the credential of the host, and the image writes it to the partition `esp` at its first start. A host that has a credential there does not read it from the metadata. Every process of a machine can read the metadata, and with it also obtain a token for the bucket. The image and the systems of the hosts at Google Cloud therefore contain this rule of nftables from the first start:
 
 ```text
 ip daddr 169.254.169.254 tcp dport 80 meta skuid != 0 reject

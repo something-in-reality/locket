@@ -483,7 +483,10 @@ impl State {
                     "setTags" => json!({ "tags": body }),
                     "setDiskAutoDelete" => {
                         let mut disks = now["disks"].clone();
-                        disks[0]["autoDelete"] = false.into();
+                        let mut all = disks.as_array_mut().unwrap().iter_mut();
+                        let device = query.rsplit('=').next().unwrap();
+                        let disk = all.find(|disk| disk["deviceName"] == device).unwrap();
+                        disk["autoDelete"] = false.into();
                         json!({ "disks": disks })
                     }
                     _ => return refused("invalid"),
