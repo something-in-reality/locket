@@ -104,6 +104,7 @@ let
             priority = 10;
           }
         ];
+        outputs = "${builtins.unsafeDiscardStringContext hosts.nixosConfigurations.server.config.system.build.toplevel.drvPath}^*";
       };
     };
     testWorkstation = {
@@ -149,6 +150,9 @@ let
       expected = {
         hosts = [ "server" ];
         component = "${components.alerts.packages.${platform}.default}";
+        outputs = "${
+          builtins.unsafeDiscardStringContext components.alerts.packages.${platform}.default.drvPath
+        }^*";
         settings = {
           resend = "https://api.resend.com";
           to = "alice@example.org";
@@ -164,6 +168,7 @@ let
           "workstation"
         ];
         component = "${self.packages.${platform}.switch}";
+        outputs = "${builtins.unsafeDiscardStringContext self.packages.${platform}.switch.drvPath}^*";
         settings = { };
         secrets = { };
       };

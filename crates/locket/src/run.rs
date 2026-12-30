@@ -1,19 +1,28 @@
 //! Sessions on a host, by `ssh` over the network of the locket.
 
 use std::{
-    env,
-    process::{ExitCode, Stdio, exit},
-    time::Duration,
+    env, fs,
+    process::{ExitCode, exit},
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 use locket_core::{HostName, SecretKey, derive_key};
 use locket_net::{Net, Protocol, Public};
-use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+use ssh_agent_lib::{
+    agent::{Session, listen},
+    async_trait,
+    error::AgentError,
+    proto::{Identity, SignRequest},
+};
+use ssh_key::{
+    Algorithm, Signature,
+    public::{Ed25519PublicKey, KeyData},
+};
+use tempfile::TempDir;
 use tokio::{
     io::{AsyncWriteExt, copy, split, stdin, stdout},
+    net::UnixListener,
     process::Command,
-    time::sleep,
 };
 
 use crate::key;
@@ -21,10 +30,68 @@ use crate::key;
 /// Set for the process that `ssh` starts to connect to the host.
 const PROXY: &str = "LOCKET_PROXY";
 
+/// The configuration of `ssh` with which this process and those that it starts reach the hosts.
+///
+/// It contains an agent with the key of the locket, which `ssh` uses for the hosts only. Both end with
+/// this value.
+pub(crate) struct Ssh {
+    directory: TempDir,
+}
+
+impl Ssh {
+    /// Writes the configuration, and starts the agent.
+    // r[ssh.scope]
+    pub(crate) fn new() -> Result<Self> {
+        let ssh = Self { directory: tempfile::tempdir()? };
+        let agent = ssh.directory.path().join("agent");
+        let program = env::current_exe()?.display().to_string().replace('%', "%%");
+        // The connection has authenticated the host. The name of a host has no dot.
+        let config = format!(
+            "Host *.*
+               Include ~/.ssh/config
+               Include /etc/ssh/ssh_config
+             Host !*.* *
+               ProxyCommand env {PROXY}=1 '{program}' run %h
+               IdentityAgent {}
+               StrictHostKeyChecking no
+               UserKnownHostsFile /dev/null
+               LogLevel ERROR
+            ",
+            agent.display()
+        );
+        fs::write(ssh.directory.path().join("config"), config)?;
+        tokio::spawn(listen(UnixListener::bind(agent)?, Agent));
+        Ok(ssh)
+    }
+
+    /// Returns the arguments with which `ssh` uses the configuration.
+    pub(crate) fn arguments(&self) -> String {
+        format!("-F {}", self.directory.path().join("config").display())
+    }
+}
+
+/// An SSH agent with the key of the locket.
+#[derive(Clone)]
+struct Agent;
+
+#[async_trait]
+impl Session for Agent {
+    async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
+        let key = key::locket().map_err(|error| AgentError::Other(error.into()))?;
+        let key = KeyData::from(Ed25519PublicKey(*key.public().as_bytes()));
+        Ok(vec![Identity { credential: key.into(), comment: "locket".into() }])
+    }
+
+    async fn sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {
+        let key = key::locket().map_err(|error| AgentError::Other(error.into()))?;
+        let signature = key.sign(&request.data).to_bytes();
+        Signature::new(Algorithm::Ed25519, signature).map_err(AgentError::other)
+    }
+}
+
 /// Runs `command` or a shell at `<host>` or `<user>@<host>`, and returns its exit code.
 ///
-/// `ssh` starts this program again, to connect to the host. The key of the locket is the key of the
-/// session. It is in the memory of an agent that ends with this process.
+/// `ssh` starts this program again, to connect to the host.
 pub(crate) async fn run(destination: &str, command: &[String]) -> Result<ExitCode> {
     let locket = key::locket()?;
     let host = destination.rsplit('@').next().unwrap_or_default().parse()?;
@@ -33,33 +100,10 @@ pub(crate) async fn run(destination: &str, command: &[String]) -> Result<ExitCod
         // The end of `main` would wait for the standard input.
         exit(0);
     }
-    let directory = tempfile::tempdir()?;
-    let socket = directory.path().join("agent");
-    let mut agent = Command::new("ssh-agent");
-    agent.arg("-D").arg("-a").arg(&socket).stdout(Stdio::null()).kill_on_drop(true);
-    let mut agent = agent.spawn().context("`ssh-agent`")?;
-    while !socket.exists() {
-        ensure!(agent.try_wait()?.is_none(), "`ssh-agent` has ended");
-        sleep(Duration::from_millis(5)).await;
-    }
-    let session = PrivateKey::from(Ed25519Keypair::from_seed(&locket.to_bytes()));
-    let session = session.to_openssh(LineEnding::LF)?;
-    let mut add = Command::new("ssh-add");
-    // Only the login needs the key.
-    add.args(["-q", "-t", "120", "-"]).env("SSH_AUTH_SOCK", &socket).stdin(Stdio::piped());
-    let mut add = add.spawn()?;
-    add.stdin.take().context("the input is a pipe")?.write_all(session.as_bytes()).await?;
-    ensure!(add.wait().await?.success(), "`ssh-agent` does not accept the key");
-
-    let program = env::current_exe()?.display().to_string().replace('%', "%%");
-    // The connection has authenticated the host.
-    let options =
-        "-F none -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR";
-    let mut ssh = Command::new("ssh");
-    ssh.args(options.split(' ')).env(PROXY, "1");
-    ssh.arg("-o").arg(format!("IdentityAgent={}", socket.display()));
-    ssh.arg("-o").arg(format!("ProxyCommand='{program}' run {host}"));
-    let status = ssh.args(["--", destination]).args(command).status().await.context("`ssh`")?;
+    let ssh = Ssh::new()?;
+    let mut session = Command::new("ssh");
+    session.args(ssh.arguments().split(' ')).args(["--", destination]).args(command);
+    let status = session.status().await.context("`ssh`")?;
     Ok(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(255).into())
 }
 

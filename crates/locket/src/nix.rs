@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    env::consts,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -16,14 +17,14 @@ use tokio::{
     process::{Child, Command},
 };
 
-use crate::{process::output, providers::google_cloud::GoogleCloud};
+use crate::{process::output, providers::google_cloud::GoogleCloud, run::Ssh};
 
 /// The configuration, as `flake.nix` declares it.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
     pub(crate) log: Log,
-    pub(crate) hosts: BTreeMap<HostName, Value>,
+    pub(crate) hosts: BTreeMap<HostName, Declared>,
     pub(crate) google_cloud: Option<GoogleCloud>,
 }
 
@@ -31,6 +32,12 @@ pub(crate) struct Configuration {
 pub(crate) struct Log {
     pub(crate) hosts: Vec<HostName>,
     pub(crate) storage: String,
+}
+
+/// A host in the configuration.
+#[derive(Deserialize)]
+pub(crate) struct Declared {
+    pub(crate) platform: String,
 }
 
 /// A host as Nix describes it.
@@ -44,6 +51,7 @@ pub(crate) struct Host {
     pub(crate) addresses: BTreeMap<String, u16>,
     /// The records of its modules.
     pub(crate) records: Vec<Value>,
+    /// What builds the system.
     pub(crate) outputs: String,
 }
 
@@ -73,6 +81,7 @@ pub(crate) struct App {
     pub(crate) component: PathBuf,
     pub(crate) settings: BTreeMap<String, Setting>,
     pub(crate) secrets: BTreeMap<String, PathBuf>,
+    /// What builds the component.
     pub(crate) outputs: String,
 }
 
@@ -87,74 +96,123 @@ pub(crate) enum Setting {
     },
 }
 
-/// Decodes a file that describes a host or an app, and adds what builds all that it names.
-const DESCRIPTION: &str = "file: with builtins;
-    fromJSON (unsafeDiscardStringContext file.text) // { outputs = \"${file.drvPath}^*\"; }";
+/// Decodes a file that describes a host or an app.
+const DESCRIPTION: &str = "file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text)";
 
-/// Evaluates the configuration in this directory.
-pub(crate) async fn configuration() -> Result<Configuration> {
-    ensure!(Path::new("flake.nix").exists(), "there is no `flake.nix` in this directory");
-    evaluate(&[".#locket"]).await
+/// The machine with the store in which a system is built: a host, or this one.
+pub(crate) type Builder = Option<HostName>;
+
+/// The programs of Nix. They reach the hosts, as builders and as sources, as `locket run` does.
+pub(crate) struct Nix {
+    ssh: Ssh,
 }
 
-/// Evaluates the description of a host.
-pub(crate) async fn host(name: &HostName) -> Result<(HostName, Host)> {
-    Ok((name.clone(), evaluate(&[&format!(".#hosts.{name}"), "--apply", DESCRIPTION]).await?))
+impl Nix {
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self { ssh: Ssh::new()? })
+    }
+
+    /// Returns the platform of this machine.
+    pub(crate) fn platform() -> String {
+        let system = if cfg!(target_os = "macos") { "darwin" } else { consts::OS };
+        format!("{}-{system}", consts::ARCH)
+    }
+
+    /// Evaluates the configuration in this directory.
+    pub(crate) async fn configuration(&self) -> Result<Configuration> {
+        ensure!(Path::new("flake.nix").exists(), "there is no `flake.nix` in this directory");
+        self.evaluate(&[".#locket"]).await
+    }
+
+    /// Evaluates the description of a host.
+    pub(crate) async fn host(&self, name: &HostName) -> Result<(HostName, Host)> {
+        let host = self.evaluate(&[&format!(".#hosts.{name}"), "--apply", DESCRIPTION]).await?;
+        Ok((name.clone(), host))
+    }
+
+    /// Evaluates the secrets of all hosts.
+    pub(crate) async fn secrets(&self) -> Result<BTreeMap<String, Secret>> {
+        self.evaluate(&[".#secrets"]).await
+    }
+
+    /// Evaluates the descriptions of the apps.
+    pub(crate) async fn apps(&self) -> Result<BTreeMap<AppName, App>> {
+        let apply = format!("builtins.mapAttrs (_: {DESCRIPTION})");
+        self.evaluate(&[".#apps", "--apply", &apply]).await
+    }
+
+    async fn evaluate<T: DeserializeOwned>(&self, arguments: &[&str]) -> Result<T> {
+        let mut nix = self.command("nix", &None);
+        let json = output(nix.args(["eval", "--json"]).args(arguments), empty()).await?;
+        Ok(serde_json::from_str(&json)?)
+    }
+
+    /// Replaces the revisions of the inputs of the flake, or that of one of them.
+    pub(crate) async fn update(&self, input: Option<&str>) -> Result<()> {
+        run(self.command("nix", &None).args(["flake", "update"]).args(input)).await
+    }
+
+    /// Builds the outputs of derivations, which are in the store of this machine.
+    pub(crate) async fn build(&self, builder: &Builder, outputs: &[&str]) -> Result<()> {
+        let build = ["build", "--no-link", "--eval-store", "auto"];
+        run(self.command("nix", builder).args(build).args(outputs)).await
+    }
+
+    /// Returns the paths of a system that no public cache contains, each after those that it
+    /// references, and the paths of the cache that these reference. `known` is not in the cache.
+    pub(crate) async fn closure(
+        &self,
+        builder: &Builder,
+        system: &Path,
+        known: &HashMap<PathBuf, Digest>,
+    ) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let store = async |mut command: Command, options: &str, paths: &[PathBuf]| {
+            let paths = output(command.args(options.split(' ')).args(paths), empty()).await?;
+            anyhow::Ok(paths.lines().map(PathBuf::from).collect::<Vec<_>>())
+        };
+        let query = |options, paths| store(self.command("nix-store", builder), options, paths);
+        let all = [system.to_owned()];
+        let all = query("--query --requisites", &all).await?;
+        let unknown = all.iter().filter(|path| !known.contains_key(*path)).cloned();
+        let unknown: Vec<_> = unknown.collect();
+        let check = "--store https://cache.nixos.org --check-validity --print-invalid";
+        let absent = |paths| store(Command::new("nix-store"), check, paths);
+        let absent = stream::iter(unknown.chunks(32)).map(absent).buffer_unordered(16);
+        let absent: HashSet<_> = absent.try_concat().await?.into_iter().collect();
+        let is_archived = |path: &PathBuf| known.contains_key(path) || absent.contains(path);
+        let archives: Vec<_> = all.into_iter().filter(is_archived).collect();
+        if archives.is_empty() {
+            return Ok((archives, vec![system.to_owned()]));
+        }
+        let cached = query("--query --references", &archives).await?.into_iter();
+        let cached: BTreeSet<_> = cached.filter(|path| !is_archived(path)).collect();
+        Ok((archives, cached.into_iter().collect()))
+    }
+
+    /// Starts a process that writes the archive of a store path.
+    pub(crate) fn export(&self, builder: &Builder, path: &Path) -> Result<Child> {
+        let mut export = self.command("nix-store", builder);
+        Ok(export.arg("--export").arg(path).stdout(Stdio::piped()).spawn()?)
+    }
+
+    /// Returns a command that uses the store of `builder`.
+    fn command(&self, program: &str, builder: &Builder) -> Command {
+        let (ssh, mut command) = (self.ssh.arguments(), Command::new(program));
+        command.env("GIT_SSH_COMMAND", format!("ssh {ssh}")).env("NIX_SSHOPTS", ssh);
+        if let Some(host) = builder {
+            // The `PATH` of a login does not contain it on macOS.
+            let daemon = "remote-program=/run/current-system/sw/bin/nix-daemon";
+            command.env("NIX_REMOTE", format!("ssh-ng://root@{host}?{daemon}"));
+        }
+        command
+    }
 }
 
-/// Evaluates the secrets of all hosts.
-pub(crate) async fn secrets() -> Result<BTreeMap<String, Secret>> {
-    evaluate(&[".#secrets"]).await
-}
-
-/// Evaluates the descriptions of the apps.
-pub(crate) async fn apps() -> Result<BTreeMap<AppName, App>> {
-    let apply = format!("builtins.mapAttrs (_: {DESCRIPTION})");
-    evaluate(&[".#apps", "--apply", &apply]).await
-}
-
-async fn evaluate<T: DeserializeOwned>(arguments: &[&str]) -> Result<T> {
-    let json =
-        output(Command::new("nix").args(["eval", "--json"]).args(arguments), empty()).await?;
-    Ok(serde_json::from_str(&json)?)
-}
-
-/// Runs a command of Nix, which prints its progress and its errors.
-pub(crate) async fn run(arguments: impl IntoIterator<Item = &str>) -> Result<()> {
-    let status = Command::new("nix").args(arguments).status().await.context("`nix`")?;
+/// Runs a command, which prints its progress and its errors.
+async fn run(command: &mut Command) -> Result<()> {
+    let status = command.status().await.context("`nix`")?;
     ensure!(status.success(), "Nix has failed");
     Ok(())
-}
-
-/// Returns the paths of a system that no public cache contains, each after those that it
-/// references, and the paths of the cache that these reference. `known` is not in the cache.
-pub(crate) async fn closure(
-    system: &Path,
-    known: &HashMap<PathBuf, Digest>,
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
-    let store = async |options: &str, paths: &[PathBuf]| {
-        let mut command = Command::new("nix-store");
-        let paths = output(command.args(options.split(' ')).args(paths), empty()).await?;
-        anyhow::Ok(paths.lines().map(PathBuf::from).collect::<Vec<_>>())
-    };
-    let all = store("--query --requisites", &[system.to_owned()]).await?;
-    let unknown: Vec<_> = all.iter().filter(|path| !known.contains_key(*path)).cloned().collect();
-    let check = "--store https://cache.nixos.org --check-validity --print-invalid";
-    let absent = stream::iter(unknown.chunks(32)).map(|paths| store(check, paths));
-    let absent: HashSet<_> = absent.buffer_unordered(16).try_concat().await?.into_iter().collect();
-    let is_archived = |path: &PathBuf| known.contains_key(path) || absent.contains(path);
-    let archives: Vec<_> = all.into_iter().filter(is_archived).collect();
-    if archives.is_empty() {
-        return Ok((archives, vec![system.to_owned()]));
-    }
-    let cached = store("--query --references", &archives).await?.into_iter();
-    let cached: BTreeSet<_> = cached.filter(|path| !is_archived(path)).collect();
-    Ok((archives, cached.into_iter().collect()))
-}
-
-/// Starts a process that writes the archive of a store path.
-pub(crate) fn export(path: &Path) -> Result<Child> {
-    Ok(Command::new("nix-store").arg("--export").arg(path).stdout(Stdio::piped()).spawn()?)
 }
 
 /// Returns the current commit, which contains all changes and succeeds the deployed commit.

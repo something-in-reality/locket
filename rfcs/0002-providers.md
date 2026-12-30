@@ -37,15 +37,46 @@ Without `google-cloud`, a host is any installed NixOS that has received its cred
 
 ### Sources without GitHub
 
-The source of an app is any flake, and a host can serve it. `locket run` has the form of the program that Git calls to reach a server, so a directory of repositories on a host is a Git server without an open port. The user sets `GIT_SSH_COMMAND`, which also applies to the Nix commands that `locket` starts.
+The source of an app is any flake, and a host can serve it. `locket` gives Git and Nix the connection of `locket run`, so a directory of repositories on a host is a Git server without an open port:
+
+```nix
+inputs.blog.url = "git+ssh://alice@server/srv/git/blog.git";
+```
+
+`git` itself uses the same connection if `GIT_SSH_COMMAND` is `locket run`, which has the form of the program that Git calls to reach a server:
 
 ```sh
 export GIT_SSH_COMMAND="locket run"
 locket run alice@server git init --bare /srv/git/blog.git
-git push alice@server:/srv/git/blog.git main       # inputs.blog.url = "git+ssh://alice@server/srv/git/blog.git"
+git push alice@server:/srv/git/blog.git main
+```
+
+### Hosts of another platform
+
+`locket deploy` builds a system on a machine of its platform: on the machine of the user, or else on a host. From a Mac, `server` builds its own system and that of every other host with its platform, and `locket deploy` stores them in the log as it stores what it has built itself. Nothing is configured for this. If no host with the platform is connected, `locket deploy` publishes nothing:
+
+```text
+error: `workstation` has the platform `x86_64-linux`, and no host with this platform is connected: deploy from a machine that has it
 ```
 
 ## Reference-level explanation
+
+### Connections
+
+`locket deploy`, `diff`, `log`, `update` and `key` start Nix with `NIX_SSHOPTS` and `GIT_SSH_COMMAND`, which name a configuration of `ssh` in a temporary directory. `locket run` starts `ssh` with the same one:
+
+- A destination whose name contains no dot is a host of the locket. `ssh` reaches it by `locket run`, whose connection has authenticated the host. The key of the session is that of the locket, which `ssh` uses by an agent in the process of `locket`.
+- For every other destination, `ssh` reads the configuration of the user and that of the machine, as it does without `locket`.
+
+> `r[ssh.scope]` `locket` MUST NOT offer the key of the locket to a destination that is not a host.
+
+### Builds
+
+A host whose system is deployed is not built. Of the others, those with the platform of the user's machine are built there. For every other platform, `locket deploy` chooses one host that has it and is connected, or that is new, since the log does not say whether a new host is connected. A new host is chosen only if there is no other, then the log host only if there is no other, and then the first one by name.
+
+The systems are built by `nix build --eval-store auto` with `NIX_REMOTE=ssh-ng://root@<host>`: the Nix of the user evaluates and copies the derivations to the host, whose daemon builds them. The results remain in the store of the host. `locket deploy` reads their closures and archives from it, and streams each archive that the log does not have into the log. They are not in the store of the user's machine, so its Nix need not trust the user, and `locket diff` can't compare their kernels: it leaves out the step `reboot` for them.
+
+> `r[deploy.platform]` `locket deploy` MUST build a system on a machine of its platform.
 
 ### Order
 
@@ -144,6 +175,7 @@ The credentials of the vendors are encrypted in the configuration, and on no hos
 
 - An address that changes, such as that of a host at home, reaches the DNS with the next deployment.
 - The image has to be in Google Cloud before the first machine.
+- A system of another platform is built on one host, whose processors are not taken into account.
 - If the publication fails after the records were made, they are those of a configuration that is not deployed, until the next deployment.
 - The records of a zone remain when nothing is declared in it any longer.
 - A change that is made by hand remains until the next deployment. One that Locket does not compare, such as that of a firewall rule, remains after it.
@@ -151,6 +183,8 @@ The credentials of the vendors are encrypted in the configuration, and on no hos
 ## Rationale and alternatives
 
 **Why a part of `locket`, and not a program on the vendor's tool?** Both were written. As scripts on `gcloud` and `curl` they had 120 lines, against 237 in Rust. `gcloud` with its dependencies is 1.0 GiB, a script is not checked by the compiler, and in bash an error in a test looks like a missing resource. In Rust, both providers run against a vendor in memory, which can fail at each request.
+
+**Why a store, and not Nix's setting `builders`?** The daemon of Nix opens the connection to a builder, as root and with the `ssh` of root, and takes the setting only from a [trusted user](https://nix.dev/manual/nix/latest/command-ref/conf-file#conf-trusted-users). Both would have to be configured on each machine from which the user deploys. The process of the user opens a store.
 
 **Why no interface for other providers?** Without one, a locket at another vendor needs a machine that somebody has started, a URL, and the printed records. An interface is designed when a third provider exists.
 

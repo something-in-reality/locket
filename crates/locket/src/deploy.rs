@@ -21,7 +21,11 @@ use locket_net::{Net, Public};
 use locket_runtime::{LinkError, Runtime, Shape, World, begin, link};
 use tokio::time::{Instant, timeout};
 
-use crate::{diff, key, nix, providers};
+use crate::{
+    diff, key,
+    nix::{self, Nix},
+    providers,
+};
 
 /// The contents of an archive that the log does not have.
 const ABSENT: [u8; 32] = [0; 32];
@@ -31,6 +35,7 @@ type Hosts = BTreeMap<HostName, System>;
 /// The locket whose configuration is in this directory.
 pub(crate) struct Locket<L> {
     pub(crate) key: SecretKey,
+    pub(crate) nix: Nix,
     pub(crate) declared: nix::Configuration,
     pub(crate) log: L,
 }
@@ -55,6 +60,8 @@ struct Linked {
     components: BTreeMap<Digest, PathBuf>,
     /// The DNS records of the modules.
     records: Vec<serde_json::Value>,
+    /// The hosts whose systems other hosts have built.
+    builders: BTreeMap<HostName, HostName>,
 }
 
 impl Linked {
@@ -67,11 +74,12 @@ impl Linked {
 
 /// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is set.
 pub(crate) async fn open(shows: Option<bool>) -> Result<Locket<impl Log>> {
-    let (key, declared) = (key::locket()?, nix::configuration().await?);
+    let (key, nix) = (key::locket()?, Nix::new()?);
+    let declared = nix.configuration().await?;
     let host = declared.log.hosts[0].clone();
     let net = Net::locket(key.clone(), Public).await?;
     let log = net.log(derive_key(&key, &host.to_string()).public());
-    let locket = Locket { key, declared, log };
+    let locket = Locket { key, nix, declared, log };
     // r[provider.failed]
     if let Some(shows) = shows {
         providers::machines(&locket, shows).await?;
@@ -152,7 +160,7 @@ impl<L: Log> Locket<L> {
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
         let (mut hosts, linked) = self.prepare(&deployed).await?;
-        self.store(&mut hosts, &deployed, &linked.components).await?;
+        self.store(&mut hosts, &deployed, &linked).await?;
         let Linked { declared, records, .. } = &linked;
 
         let number = deployed.configuration.number + 1;
@@ -218,20 +226,24 @@ impl<L: Log> Locket<L> {
     /// Evaluates, builds and links the configuration.
     async fn prepare(&self, deployed: &Deployed) -> Result<(Hosts, Linked)> {
         // Each host is evaluated by a process of its own.
-        let hosts = self.declared.hosts.keys().map(nix::host);
-        let (hosts, apps) = future::try_join(future::try_join_all(hosts), nix::apps()).await?;
+        let hosts = self.declared.hosts.keys().map(|host| self.nix.host(host));
+        let (hosts, apps) = future::try_join(future::try_join_all(hosts), self.nix.apps()).await?;
         let routes = routes(&hosts, &apps)?;
         // A host whose system is deployed keeps it.
         let old = &deployed.configuration.hosts;
         let kept =
             |name: &HostName, path: &Path| old.get(name).filter(|it| it.path == path).cloned();
-        let built = hosts.iter().filter(|(name, host)| kept(name, &host.path).is_none());
-        let outputs = built.map(|(_, host)| &host.outputs);
-        let outputs = outputs.chain(apps.values().map(|app| &app.outputs)).map(String::as_str);
-        let mut outputs = outputs.peekable();
+        let mut builders = BTreeMap::new();
+        let components = apps.values().map(|app| &*app.outputs).collect();
+        let mut outputs = BTreeMap::<_, Vec<_>>::from([(None, components)]);
+        for (name, host) in hosts.iter().filter(|(name, host)| kept(name, &host.path).is_none()) {
+            let builder = self.builder(name, old).await?;
+            outputs.entry(builder.clone()).or_default().push(&host.outputs);
+            builders.extend(builder.map(|builder| (name.clone(), builder)));
+        }
         // Without arguments, `nix build` builds the default package of the flake.
-        if outputs.peek().is_some() {
-            nix::run(["build", "--no-link"].into_iter().chain(outputs)).await?;
+        for (builder, outputs) in outputs.iter().filter(|(_, outputs)| !outputs.is_empty()) {
+            self.nix.build(builder, outputs).await?;
         }
         let mut linked = self.link(deployed, apps)?;
         linked.declared.routes = routes;
@@ -252,7 +264,8 @@ impl<L: Log> Locket<L> {
             let system = if let Some(system) = kept(&name, &path) {
                 System { secrets, ..system }
             } else {
-                let (archives, cached) = nix::closure(&path, &known).await?;
+                let (archives, cached) =
+                    self.nix.closure(&builders.get(&name).cloned(), &path, &known).await?;
                 let contents = |path: &_| known.get(path).copied().unwrap_or(ABSENT.into());
                 let archive = |path| Archive { contents: contents(&path), path };
                 let archives = archives.into_iter().map(archive).collect();
@@ -260,7 +273,32 @@ impl<L: Log> Locket<L> {
             };
             systems.insert(name, system);
         }
+        linked.builders = builders;
         Ok((systems, linked))
+    }
+
+    /// Returns the host that builds the system of `name`, or `None` if this machine does.
+    // r[deploy.platform]
+    async fn builder(&self, name: &HostName, old: &Hosts) -> Result<nix::Builder> {
+        let platform = &self.declared.hosts[name].platform;
+        if *platform == Nix::platform() {
+            return Ok(None);
+        }
+        let connected = self.log.read(&[Connected::key("")], None).await.events;
+        let connected: BTreeSet<_> = connected.iter().map(|event| event.key.id()).collect();
+        let hosts = self.declared.hosts.iter().filter(|(_, host)| host.platform == *platform);
+        // The log does not say whether a host that is new is connected.
+        let hosts = hosts.map(|(host, _)| (!connected.contains(&host.to_string()), host));
+        let hosts = hosts.filter(|(is_absent, host)| !is_absent || !old.contains_key(host));
+        let is_log_host = |host| self.declared.log.hosts.contains(host);
+        let host = hosts.min_by_key(|(is_absent, host)| (*is_absent, is_log_host(*host)));
+        let (_, host) = host.with_context(|| {
+            format!(
+                "`{name}` has the platform `{platform}`, and no host with this platform is \
+                 connected: deploy from a machine that has it"
+            )
+        })?;
+        Ok(Some(host.clone()))
     }
 
     /// Returns the key of a host.
@@ -313,30 +351,28 @@ impl<L: Log> Locket<L> {
     }
 
     /// Stores the archives and the components that the log does not have.
-    async fn store(
-        &self,
-        hosts: &mut Hosts,
-        deployed: &Deployed,
-        components: &BTreeMap<Digest, PathBuf>,
-    ) -> Result<()> {
-        for (digest, path) in components {
+    async fn store(&self, hosts: &mut Hosts, deployed: &Deployed, linked: &Linked) -> Result<()> {
+        for (digest, path) in &linked.components {
             if !deployed.declared.apps.values().any(|app| app.component == *digest) {
                 self.log.store(&fs::read(path)?[..]).await?;
             }
         }
-        let archives = hosts.values_mut().flat_map(|host| &mut host.archives);
-        let archives: Vec<_> = archives.filter(|it| it.contents == ABSENT.into()).collect();
-        let paths: BTreeSet<_> = archives.iter().map(|archive| archive.path.clone()).collect();
-        let store = async |path: PathBuf| {
-            let mut export = nix::export(&path)?;
+        let archives = hosts.iter_mut().flat_map(|(host, system)| {
+            system.archives.iter_mut().map(move |archive| (linked.builders.get(host), archive))
+        });
+        let archives: Vec<_> = archives.filter(|(_, it)| it.contents == ABSENT.into()).collect();
+        let paths = archives.iter().map(|(builder, it)| (it.path.clone(), builder.cloned()));
+        let store = async |(path, builder): (PathBuf, _)| {
+            let mut export = self.nix.export(&builder, &path)?;
             let contents = export.stdout.take().context("the output is a pipe")?;
             let digest = self.log.store(contents).await?;
             ensure!(export.wait().await?.success(), "Nix can't export `{}`", path.display());
             anyhow::Ok((path, digest))
         };
-        let stored = stream::iter(paths).map(store).buffer_unordered(16);
+        let stored =
+            stream::iter(paths.collect::<BTreeMap<_, _>>()).map(store).buffer_unordered(16);
         let stored: HashMap<_, _> = stored.try_collect().await?;
-        for archive in archives {
+        for (_, archive) in archives {
             archive.contents = stored[&archive.path];
         }
         Ok(())
@@ -440,7 +476,7 @@ fn routes(
 mod tests {
     use std::{cell::RefCell, os::unix::fs::symlink, path::Path};
 
-    use locket_core::{Blob, Command, Handled, Key, Request};
+    use locket_core::{Blob, Command, Handled, Key, Request, publish};
     use locket_log::Local;
     use serde_json::json;
 
@@ -454,7 +490,8 @@ mod tests {
         let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
         let declared = r#"{ "log": { "hosts": ["server"], "storage": "" }, "hosts": {} }"#;
         let declared = serde_json::from_str(declared).unwrap();
-        Locket { key: SecretKey::generate(), declared, log: store.log(Author::Locket) }
+        let nix = Nix::new().unwrap();
+        Locket { key: SecretKey::generate(), nix, declared, log: store.log(Author::Locket) }
     }
 
     fn apps(directory: &Path, settings: &str, secrets: &str) -> BTreeMap<AppName, nix::App> {
@@ -485,8 +522,7 @@ mod tests {
             let shape = &Shape::core()["switched@1"];
             world.handles = types.iter().map(|ty| ((*ty).to_owned(), shape.clone())).collect();
             let (declared, worlds) = (next.declared.decode().unwrap(), [(component, world)].into());
-            let (shapes, components, records) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
-            locket.publish(next, &Linked { declared, worlds, shapes, components, records }).await
+            locket.publish(next, &Linked { declared, worlds, ..Linked::default() }).await
         };
         let states = async || {
             let effects = [Request::key(""), Command::key("")];
@@ -564,6 +600,51 @@ mod tests {
             ["  laptop       copy, boot, switch", "  server       copy, boot, switch, reboot"]
         );
         assert_eq!(locket.log.read(&[Key::ALL], None).await.events.len(), 0);
+    }
+
+    // r[deploy.platform]
+    #[tokio::test]
+    async fn a_system_is_built_on_a_host_of_its_platform() {
+        let mut locket = locket().await;
+        let hosts = ["laptop", "log", "mail", "new", "web"].map(|name| (name, "other-linux"));
+        let this = Nix::platform();
+        let hosts = hosts.into_iter().chain([("mac", "other-darwin"), ("this", &this)]);
+        let hosts = hosts.map(|(name, platform)| (name, json!({ "platform": platform })));
+        let declared = json!({
+            "log": { "hosts": ["log"], "storage": "" },
+            "hosts": hosts.collect::<BTreeMap<_, _>>(),
+        });
+        locket.declared = serde_json::from_value(declared).unwrap();
+        let system = System {
+            id: locket.key.public(),
+            path: "/nix/store/system".into(),
+            cached: Vec::new(),
+            archives: Vec::new(),
+            secrets: BTreeMap::new(),
+        };
+        let old = ["laptop", "log", "mac", "mail", "web"];
+        let old = old.map(|name| (name.parse().unwrap(), system.clone())).into();
+        let connect = async |hosts: &[&str]| {
+            let hosts = hosts.iter().map(|host| ((*host).to_owned(), Connected::Connected));
+            publish(&locket.log, "", hosts.collect()).await;
+        };
+        let builder = async |name: &str| {
+            let builder = locket.builder(&name.parse().unwrap(), &old).await;
+            builder.map(|host| host.map(|host| host.to_string()))
+        };
+
+        assert_eq!(builder("this").await.unwrap(), None);
+        connect(&["log", "mail", "web"]).await;
+        assert_eq!(builder("laptop").await.unwrap().unwrap(), "mail");
+        connect(&["log"]).await;
+        assert_eq!(builder("web").await.unwrap().unwrap(), "log");
+        connect(&[]).await;
+        assert_eq!(builder("web").await.unwrap().unwrap(), "new");
+        assert_eq!(
+            builder("mac").await.unwrap_err().to_string(),
+            "`mac` has the platform `other-darwin`, and no host with this platform is connected: \
+             deploy from a machine that has it"
+        );
     }
 
     // r[deploy.linked]

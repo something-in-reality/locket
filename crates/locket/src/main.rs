@@ -112,7 +112,7 @@ async fn main() -> ExitCode {
     let targets = env::var("RUST_LOG").unwrap_or_else(|_| default.into()).parse::<Targets>();
     let messages = layer().without_time().with_writer(io::stderr);
     tracing_subscriber::registry().with(messages).with(targets.unwrap_or_default()).init();
-    execute(command).await.unwrap_or_else(|error| {
+    Box::pin(execute(command)).await.unwrap_or_else(|error| {
         eprintln!("error: {error:#}");
         ExitCode::FAILURE
     })
@@ -123,9 +123,7 @@ async fn execute(command: Command) -> Result<ExitCode> {
         Command::New { name } => new::locket(&name).await?,
         Command::Deploy => return deploy::open(Some(false)).await?.deploy().await,
         Command::Diff => deploy::open(Some(true)).await?.diff().await?,
-        Command::Update { input } => {
-            nix::run(["flake", "update"].into_iter().chain(input.as_deref())).await?;
-        }
+        Command::Update { input } => nix::Nix::new()?.update(input.as_deref()).await?,
         Command::Log { key } => events::print(key).await?,
         Command::Run { host, command } => return run::run(&host, &command).await,
         Command::App(App::New { name }) => new::app(&name.to_string()).await?,
@@ -146,7 +144,8 @@ async fn execute(command: Command) -> Result<ExitCode> {
         }
         Command::Key { host: None } => println!("{}", key::root()?),
         Command::Key { host: Some(host) } => {
-            println!("{}", key::credential(host, &nix::configuration().await?, &key::locket()?)?);
+            let configuration = nix::Nix::new()?.configuration().await?;
+            println!("{}", key::credential(host, &configuration, &key::locket()?)?);
         }
         Command::Host { task: None } => host::run().await?,
         Command::Host { task: Some(Task::Secrets { system }) } => host::secrets(&system).await?,

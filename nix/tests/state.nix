@@ -12,10 +12,9 @@ let
       hosts = [ "server" ];
       storage = "file:///var/lib/locket/log";
     };
-    hosts = {
-      server = { };
-      workstation = { };
-    };
+    hosts = lib.genAttrs [ "server" "workstation" ] (_: {
+      platform = pkgs.stdenv.hostPlatform.system;
+    });
   };
   host = {
     path = "/nix/store/00000000000000000000000000000000-system";

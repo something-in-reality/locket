@@ -35,7 +35,7 @@ pub(super) async fn token(key: &str) -> Result<String> {
 pub(super) async fn apply(
     account: &Account<impl Outside>,
     GoogleCloud { project, zone, image, machines }: &GoogleCloud,
-    Locket { key, declared: of, log }: &Locket<impl Log>,
+    Locket { key, declared: of, log, .. }: &Locket<impl Log>,
 ) -> Result<()> {
     let region = zone.rsplit_once('-').context("`google-cloud.zone` is not a zone")?.0;
     let compute = format!("https://compute.googleapis.com/compute/v1/projects/{project}");

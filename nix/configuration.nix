@@ -126,22 +126,28 @@ let
     };
   systems = lib.mapAttrs system config.hosts;
 
+  # What `nix build` takes to build a package whose derivation exists.
+  outputsOf = package: "${builtins.unsafeDiscardStringContext package.drvPath}^*";
+
   hostOf = name: host: {
     path = systems.${name}.config.system.build.toplevel;
     inherit (host) public;
     inherit (systems.${name}.config.services.locket) addresses records secrets;
+    outputs = outputsOf systems.${name}.config.system.build.toplevel;
   };
 
   appOf =
     platform: name: app:
     let
       source = inputs.${name} or (throw "app `${name}`: the flake has no input `${name}`: add it");
-    in
-    {
-      inherit (app) hosts;
       component =
         source.packages.${platform}.default
           or (throw "app `${name}`: its flake has no component: set `packages.${platform}.default`");
+    in
+    {
+      inherit (app) hosts;
+      inherit component;
+      outputs = outputsOf component;
       settings = removeAttrs app [ "hosts" ];
       secrets = secretsIn "apps/${name}";
     };
@@ -162,6 +168,7 @@ in
           switch = {
             hosts = lib.attrNames config.hosts;
             component = self.packages.${platform}.switch;
+            outputs = outputsOf self.packages.${platform}.switch;
             settings = { };
             secrets = { };
           };

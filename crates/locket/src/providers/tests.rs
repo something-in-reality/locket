@@ -22,7 +22,10 @@ use serde_json::{Value, json};
 use tokio::io::AsyncRead;
 
 use super::{Account, cloudflare, contains, google_cloud, line, records};
-use crate::{deploy::Locket, nix::Configuration};
+use crate::{
+    deploy::Locket,
+    nix::{Configuration, Nix},
+};
 
 /// The requests of a run that changes nothing.
 const NOTHING: [&str; 0] = [];
@@ -203,12 +206,13 @@ impl Vendor {
     ) -> Result<Vec<String>> {
         let configuration = json!({
             "log": { "hosts": ["server"], "storage": "gs://log" },
-            "hosts": { "server": {}, "web": {} },
+            "hosts": { "server": { "platform": "" }, "web": { "platform": "" } },
             "google-cloud": { "project": "example", "zone": zone, "machines": machines,
                 "image": "projects/images/global/images/locket" },
         });
         let declared: Configuration = serde_json::from_value(configuration).unwrap();
-        let locket = Locket { key: SecretKey::from_bytes(&[1; 32]), declared, log };
+        let (key, nix) = (SecretKey::from_bytes(&[1; 32]), Nix::new().unwrap());
+        let locket = Locket { key, nix, declared, log };
         let project = locket.declared.google_cloud.as_ref().unwrap();
         google_cloud::apply(&self.account(shows), project, &locket).await?;
         Ok(self.changes())

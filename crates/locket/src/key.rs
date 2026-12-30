@@ -13,7 +13,7 @@ use bip39::Mnemonic;
 use data_encoding::HEXLOWER;
 use locket_core::{Credential, Encrypted, HostName, SecretKey, Storage, derive_key};
 
-use crate::nix::{self, Configuration, Source};
+use crate::nix::{Configuration, Nix, Source};
 
 /// Returns the words of the root key, and makes one if there is none.
 pub(crate) fn root() -> Result<Mnemonic> {
@@ -84,7 +84,7 @@ pub(crate) async fn read_secret(path: &str) -> Result<Vec<u8>> {
     let name = path.strip_prefix("modules/").or_else(|| path.strip_prefix("users/"));
     if let Some(name) = name.and_then(|name| name.strip_suffix(".secret"))
         && !Path::new(path).exists()
-        && let Some(secret) = nix::secrets().await?.get(name)
+        && let Some(secret) = Nix::new()?.secrets().await?.get(name)
     {
         return value(name, &secret.source, &locket);
     }
