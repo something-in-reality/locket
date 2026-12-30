@@ -1,530 +1,679 @@
-//! Both vendors against a stand-in that keeps what it is sent in memory.
+//! The components against a server in memory that answers as the vendors document it.
+
+mod vendors;
 
 use std::{
-    collections::BTreeMap,
-    future::pending,
-    io,
-    sync::{Arc, Mutex},
+    collections::{BTreeMap, BTreeSet},
+    env,
+    path::PathBuf,
+    sync::LazyLock,
 };
 
-use anyhow::Result;
-use bytes::Bytes;
-use http::{Method, Request, Response, StatusCode};
+use anyhow::{Result, anyhow};
 use http_body_util::{BodyExt as _, Full};
-use jiff::Timestamp;
 use locket_core::{
-    Address, AppendError, Author, Batch, Command, Connected, Declared, Digest, Key, Log, Outcome,
-    Output, Page, Position, Route, SecretKey, Switched, Target,
+    Address, Author, Batch, Connected, Declared, Key, Log, Outcome, Route, Switched, Target,
+    load_into,
 };
 use locket_log::{Store, storage};
-use locket_runtime::{Body, Outside};
+use locket_provider::run;
+use locket_runtime::{Body, Outside as _};
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use serde_json::{Value, json};
-use tokio::io::AsyncRead;
+use tokio::runtime::Builder;
 
-use super::{Account, cloudflare, contains, google_cloud, line, records};
+use self::vendors::{Server, TOKEN};
+use super::{Provider, Vendor, hosts, line, records};
 use crate::{
-    deploy::Locket,
-    nix::{Configuration, Nix},
+    host::simulation::build,
+    nix::{self, Makes},
 };
 
-/// The requests of a run that changes nothing.
-const NOTHING: [&str; 0] = [];
+const VENDORS: [&str; 3] = ["cloudflare", "github", "google-cloud"];
 
-#[derive(Clone, Default)]
-struct Vendor(Arc<Mutex<State>>);
+const CREDENTIAL: &str = "the credential of the host";
 
-#[derive(Default)]
-struct State {
-    /// The resources by their URLs.
-    resources: BTreeMap<String, Value>,
-    /// The requests that change something: the method and the last segments of the URL.
-    changes: Vec<String>,
-    /// The number of requests until one fails.
-    fails_after: Option<usize>,
-    /// Whether Compute Engine still makes a change.
-    is_busy: bool,
+static COMPONENTS: LazyLock<[PathBuf; 3]> = LazyLock::new(|| {
+    VENDORS.map(|vendor| {
+        let package = format!("locket-{vendor}");
+        let file = format!("{}.wasm", package.replace('-', "_"));
+        build("Cargo.toml", ["--package", &package], &file)
+    })
+});
+
+/// What a provider is run with.
+#[derive(Clone)]
+struct Run {
+    vendor: &'static str,
+    resources: Value,
+    deletes: Vec<String>,
+    hosts: Vec<String>,
+    records: Value,
+    /// Whether the function runs in this process, and not as a component.
+    is_native: bool,
 }
 
-impl Outside for Vendor {
-    async fn send(&self, request: Request<Body>) -> io::Result<Response<Body>> {
-        let (head, body) = request.into_parts();
-        let request = Request::from_parts(head, body.collect().await?.to_bytes());
-        assert_eq!(request.headers()["authorization"], "Bearer token");
-        assert!(request.method() != Method::GET || request.body().is_empty());
-        let body = serde_json::from_slice(request.body()).unwrap_or(Value::Null);
-        let url = request.uri().to_string();
-        let mut state = self.0.lock().unwrap();
-        let (status, answer) = match state.fails_after {
-            Some(0) => (StatusCode::INTERNAL_SERVER_ERROR, json!("a planted fault")),
-            after => {
-                state.fails_after = after.map(|it| it - 1);
-                state.answer(request.method(), &url, &body)
-            }
+impl Run {
+    fn new(vendor: &'static str, resources: Value) -> Self {
+        let (deletes, hosts, records) = (Vec::new(), Vec::new(), json!([]));
+        Self { vendor, resources, deletes, hosts, records, is_native: false }
+    }
+
+    fn delete(&self, id: &str) -> Self {
+        Self { deletes: vec![id.to_owned()], ..self.clone() }
+    }
+
+    async fn load(&self, server: &Server, shows: bool) -> Provider<Server> {
+        let accounts = match self.vendor {
+            "cloudflare" => &[("api", "https://api.cloudflare.com")][..],
+            "github" => &[("api", "https://api.github.com")],
+            _ => &[
+                ("compute", "https://compute.googleapis.com"),
+                ("iam", "https://iam.googleapis.com"),
+                ("storage", "https://storage.googleapis.com"),
+            ],
         };
-        let answer = Full::new(Bytes::from(answer.to_string())).map_err(|never| match never {});
-        let mut response = Response::new(Body::new(answer));
-        *response.status_mut() = status;
-        Ok(response)
-    }
-
-    fn run(&self, _: Command) -> impl Future<Output = Output> + Send {
-        pending()
-    }
-
-    fn now(&self) -> Timestamp {
-        unimplemented!()
-    }
-
-    fn seed(&self) -> [u8; 32] {
-        unimplemented!()
-    }
-}
-
-impl State {
-    fn answer(&mut self, method: &Method, url: &str, body: &Value) -> (StatusCode, Value) {
-        if url.ends_with("/wait") {
-            self.is_busy = false;
-            return (StatusCode::OK, json!({ "kind": "compute#operation", "status": "DONE" }));
-        }
-        // A change is requested when the previous one is made.
-        assert!(!self.is_busy, "{method} {url}");
-        let (path, query) = url.split_once('?').unwrap_or((url, ""));
-        if *method != Method::GET {
-            let last: Vec<_> = path.rsplit('/').take(3).collect();
-            self.changes.push(format!("{method} {}/{}/{}", last[2], last[1], last[0]));
-        }
-        let below = |collection: &str| {
-            let all = self.resources.iter();
-            let all =
-                all.filter(|(it, _)| it.rsplit_once('/').is_some_and(|it| it.0 == collection));
-            all.map(|(_, it)| it.clone()).collect::<Vec<_>>()
+        let accounts = accounts.iter().map(|(name, it)| ((*name).to_owned(), (*it).to_owned()));
+        let index = VENDORS.iter().position(|it| *it == self.vendor).unwrap();
+        let declared = nix::Provider {
+            component: COMPONENTS[index].clone(),
+            outputs: String::new(),
+            accounts: accounts.collect(),
+            makes: Makes::Others,
+            resources: self.resources.clone(),
         };
-        let found = match *method {
-            Method::GET if path.ends_with("/zones") || path.ends_with("/dns_records") => {
-                Some(below(path).into())
-            }
-            Method::GET if path.ends_with("/o") => Some(json!({ "items": below(path) })),
-            Method::GET if path.contains("/aggregated/") => {
-                let name = query.strip_prefix("filter=name%3D").unwrap();
-                let kind = path.rsplit('/').next().unwrap();
-                let end = format!("/{kind}/{name}");
-                let all = self.resources.iter().filter(|(url, _)| url.ends_with(&end));
-                let all: Vec<_> = all.map(|(_, it)| it.clone()).collect();
-                let found =
-                    if all.is_empty() { json!({ "warning": {} }) } else { json!({ kind: all }) };
-                Some(json!({ "items": { "a": { "warning": {} }, "b": found } }))
-            }
-            // A policy is there with its bucket.
-            Method::GET if path.ends_with("/iam") && !self.resources.contains_key(path) => {
-                let bucket = self.resources.get(path.trim_end_matches("/iam"));
-                bucket.map(|_| json!({ "etag": "CAE=", "bindings": [] }))
-            }
-            Method::GET => self.resources.get(path).cloned(),
-            Method::DELETE => self.resources.remove(path),
-            Method::POST => {
-                let mut body = body.clone();
-                let id = if path.ends_with("/dns_records") {
-                    line(&body).replace([' ', '/'], "-")
-                } else if path.ends_with("/serviceAccounts") {
-                    "locket@example.iam.gserviceaccount.com".to_owned()
-                } else {
-                    body["name"].as_str().unwrap().to_owned()
-                };
-                body["id"] = id.as_str().into();
-                if path.ends_with("/addresses") {
-                    body["address"] = "203.0.113.7".into();
-                    body["status"] = "RESERVED".into();
+        let outside = vendor(server, shows);
+        let (name, deletes) = (self.vendor.parse().unwrap(), self.deletes.clone());
+        Provider::load(name, declared, deletes, TOKEN, outside).await.unwrap()
+    }
+
+    /// Runs the provider as a command does, and returns what it prints and its result.
+    async fn run(&self, server: &Server, shows: bool) -> (Vec<String>, Result<()>) {
+        if self.is_native {
+            return self.run_native(&vendor(server, shows)).await;
+        }
+        let mut provider = self.load(server, shows).await;
+        let result = async {
+            provider.run(|_| {}).await?;
+            provider.run(|it| it.hosts = Some(self.hosts.clone())).await?;
+            provider.run(|it| it.records = Some(self.records.to_string())).await
+        };
+        let result = result.await;
+        (provider.lines, result)
+    }
+
+    async fn run_native(&self, vendor: &Vendor<Server>) -> (Vec<String>, Result<()>) {
+        let declared = locket_provider::Declared {
+            resources: self.resources.to_string(),
+            deletes: self.deletes.clone(),
+            hosts: Some(self.hosts.clone()),
+            records: Some(self.records.to_string()),
+        };
+        let mut answers = BTreeMap::new();
+        loop {
+            let (declared, answered) = (declared.clone(), answers.clone());
+            let (provided, request) = match self.vendor {
+                "cloudflare" => run(locket_cloudflare::provide, declared, answered),
+                "github" => run(locket_github::provide, declared, answered),
+                _ => run(locket_google_cloud::provide, declared, answered),
+            };
+            let Some(request) = request else {
+                let result = provided.error.map_or(Ok(()), |reason| Err(anyhow!(reason)));
+                return (provided.lines, result);
+            };
+            let (account, path) = request.target.split_once('/').unwrap();
+            let host = match account {
+                "api" if self.vendor == "cloudflare" => "api.cloudflare.com".to_owned(),
+                "api" => "api.github.com".to_owned(),
+                service => format!("{service}.googleapis.com"),
+            };
+            let body =
+                if request.body.is_null() { String::new() } else { request.body.to_string() };
+            // As the runtime does, it sends a request again after a temporary failure.
+            let (status, text) = loop {
+                let request = http::Request::builder()
+                    .method(request.method)
+                    .uri(format!("https://{host}/{path}"))
+                    .header("authorization", format!("Bearer {TOKEN}"))
+                    .header("user-agent", "locket");
+                let body = Full::from(body.clone()).map_err(|never| match never {});
+                if let Ok(response) = vendor.send(request.body(Body::new(body)).unwrap()).await {
+                    let status = response.status().as_u16();
+                    break (status, response.into_body().collect().await.unwrap().to_bytes());
                 }
-                if let Some(ty) = body["machineType"].as_str() {
-                    body["machineType"] = format!("https://compute.googleapis.com/{ty}").into();
-                }
-                let old = self.resources.insert(format!("{path}/{id}"), body.clone());
-                assert_eq!(old, None, "`{id}` exists");
-                Some(body)
-            }
-            _ => {
-                self.resources.insert(path.to_owned(), body.clone());
-                Some(body.clone())
-            }
-        };
-        let status = if found.is_some() { StatusCode::OK } else { StatusCode::NOT_FOUND };
-        if path.contains("cloudflare") {
-            return (status, json!({ "success": found.is_some(), "result": found }));
+            };
+            answers.insert(
+                request.number,
+                (status, serde_json::from_slice(&text).unwrap_or(Value::Null)),
+            );
         }
-        if *method != Method::GET && path.contains("compute") {
-            self.is_busy = true;
-            let operation = json!({ "kind": "compute#operation", "status": "RUNNING",
-                "selfLink": "https://compute.googleapis.com/operation" });
-            return (status, operation);
-        }
-        (status, found.unwrap_or_else(|| json!({ "error": { "code": 404 } })))
+    }
+
+    /// Prints the changes, makes them, and asserts that they are the same and complete.
+    // r[provider.diff] r[provider.repeat]
+    async fn deploy(&self, server: &Server) -> Vec<String> {
+        let before = server.state();
+        let (diff, result) = self.run(server, true).await;
+        result.unwrap();
+        assert_eq!(server.state(), before);
+        let (lines, result) = self.run(server, false).await;
+        result.unwrap();
+        assert_eq!(lines, diff);
+
+        let after = server.state();
+        let (rest, result) = self.run(server, false).await;
+        result.unwrap();
+        let kept = lines.iter().filter(|line| line.starts_with('!'));
+        assert!(rest.iter().eq(kept), "{lines:#?} {rest:#?}");
+        assert_eq!(server.state(), after);
+        lines
+    }
+
+    async fn error(&self, server: &Server) -> String {
+        let before = server.data();
+        let error = self.run(server, false).await.1.unwrap_err();
+        assert_eq!(server.data(), before);
+        error.root_cause().to_string()
     }
 }
 
-impl Vendor {
-    /// An account at Cloudflare with three zones, of which the locket uses one.
-    fn cloudflare() -> Self {
-        let mut resources = BTreeMap::new();
-        for zone in ["example.org", "example.com", "example.net"] {
-            let url = format!("https://api.cloudflare.com/client/v4/zones/{zone}");
-            let old = json!({ "id": "old", "name": zone, "type": "A", "content": "203.0.113.1",
-                "proxied": true });
-            resources.insert(format!("{url}/dns_records/old"), old);
-            resources.insert(url, json!({ "id": zone, "name": zone }));
-        }
-        Self(Arc::new(Mutex::new(State { resources, ..State::default() })))
-    }
-
-    fn account(&self, shows: bool) -> Account<Self> {
-        Account { outside: self.clone(), authorization: "Bearer token".to_owned(), shows }
-    }
-
-    fn changes(&self) -> Vec<String> {
-        std::mem::take(&mut self.0.lock().unwrap().changes)
-    }
-
-    fn resources(&self) -> BTreeMap<String, Value> {
-        self.0.lock().unwrap().resources.clone()
-    }
-
-    fn fail_after(&self, requests: Option<usize>) {
-        let mut state = self.0.lock().unwrap();
-        (state.fails_after, state.is_busy) = (requests, false);
-    }
-
-    /// Makes `server`, which has the log, and returns the requests that change something.
-    async fn google_cloud(&self, zone: &str, ty: &str, shows: bool) -> Result<Vec<String>> {
-        self.machines(&json!({ "server": ty }), zone, Silent, shows).await
-    }
-
-    async fn machines(
-        &self,
-        machines: &Value,
-        zone: &str,
-        log: impl Log,
-        shows: bool,
-    ) -> Result<Vec<String>> {
-        let configuration = json!({
-            "log": { "hosts": ["server"], "storage": "gs://log", "mirrors": [] },
-            "hosts": { "server": { "platform": "" }, "web": { "platform": "" } },
-            "google-cloud": { "project": "example", "zone": zone, "machines": machines,
-                "image": "projects/images/global/images/locket" },
-        });
-        let declared: Configuration = serde_json::from_value(configuration).unwrap();
-        let (key, nix) = (SecretKey::from_bytes(&[1; 32]), Nix::new().unwrap());
-        let locket = Locket { key, nix, declared, log };
-        let project = locket.declared.google_cloud.as_ref().unwrap();
-        google_cloud::apply(&self.account(shows), project, &locket).await?;
-        Ok(self.changes())
-    }
-
-    /// Opens the log for the first time, which creates an object.
-    fn open_log(&self) {
-        let url = "https://storage.googleapis.com/storage/v1/b/log/o/manifest".to_owned();
-        self.0.lock().unwrap().resources.insert(url, json!({ "name": "manifest" }));
-    }
-
-    /// Deletes the machines, as a user does.
-    fn delete_machines(&self) {
-        self.0.lock().unwrap().resources.retain(|url, _| !url.contains("/instances/"));
-    }
-
-    async fn records(&self, ipv4: &str, shows: bool) -> Result<Vec<String>> {
-        cloudflare::apply(&self.account(shows), &desired(ipv4)).await?;
-        Ok(self.changes())
-    }
+fn vendor(server: &Server, shows: bool) -> Vendor<Server> {
+    let credential = json!(CREDENTIAL).to_string();
+    let credentials = [(json!("locket:credential/server").to_string(), credential)].into();
+    Vendor { outside: server.clone(), shows, credentials }
 }
 
-/// The log while its host is not running.
-struct Silent;
-
-impl Log for Silent {
-    fn ordered(&self) -> Self {
-        Self
-    }
-
-    fn read(&self, _: &[Key], _: Option<Position>) -> impl Future<Output = Page> + Send {
-        pending()
-    }
-
-    fn append(&self, _: Batch) -> impl Future<Output = Result<Position, AppendError>> + Send {
-        pending()
-    }
-
-    fn store(&self, _: impl AsyncRead + Send) -> impl Future<Output = io::Result<Digest>> + Send {
-        pending()
-    }
-
-    fn load(
-        &self,
-        _: Digest,
-        _: u64,
-    ) -> impl Future<Output = Option<impl AsyncRead + Send>> + Send {
-        pending::<Option<tokio::io::Empty>>()
-    }
+/// Returns the zone `example.org` with these records and an option of each kind.
+fn zone(records: &Value) -> Value {
+    let rules = json!([{ "expression": "true", "action": "set_config",
+        "action_parameters": { "ssl": "strict" } }]);
+    json!({ "zones": { "example.org": { "settings": { "ssl": "strict", "min_tls_version": "1.2" },
+        "bots": { "fight_mode": true, "ai_search": "disabled" }, "records": records,
+        "rules": { "http_config_settings": rules } } } })
 }
 
-#[tokio::test]
-async fn a_bucket_keeps_its_other_members() {
-    let (vendor, zone) = (Vendor::default(), "us-central1-a");
-    let bucket = "https://storage.googleapis.com/storage/v1/b/log";
-    // The role has another member, and one of the owners has another role.
-    let policy = json!({ "etag": "CAI=", "version": 3, "bindings": [
-        { "role": "roles/storage.objectUser", "members": ["serviceAccount:old@example.org"] },
-        { "role": "roles/storage.admin", "members": ["user:alice@example.org"],
-            "condition": { "expression": "true" } } ] });
-    let present =
-        [(bucket.to_owned(), json!({ "name": "log" })), (format!("{bucket}/iam"), policy.clone())];
-    vendor.0.lock().unwrap().resources.extend(present);
-    vendor.google_cloud(zone, "small", false).await.unwrap();
-    let after = vendor.resources()[&format!("{bucket}/iam")].clone();
-    assert_eq!([&after["etag"], &after["version"]], [&policy["etag"], &policy["version"]]);
-    let bindings = after["bindings"].as_array().unwrap();
-    assert_eq!(bindings[..2], policy["bindings"].as_array().unwrap()[..]);
-    assert_eq!(
-        bindings[2]["members"],
-        json!(["serviceAccount:locket@example.iam.gserviceaccount.com"])
-    );
-    assert_eq!(bindings.len(), 3);
-
-    // Cloud Storage joins the bindings of a role.
-    let all =
-        ["serviceAccount:old@example.org", "serviceAccount:locket@example.iam.gserviceaccount.com"];
-    let joined = json!({ "bindings": [{ "role": "roles/storage.objectUser", "members": all }] });
-    vendor.0.lock().unwrap().resources.insert(format!("{bucket}/iam"), joined);
-    assert_eq!(vendor.google_cloud(zone, "small", false).await.unwrap(), NOTHING);
+fn a(name: &str, content: &str) -> Value {
+    json!({ "name": name, "type": "A", "content": content, "ttl": 1, "proxied": false })
 }
 
-/// The records of apps, services and a mail server, on a public host with this address.
-fn desired(ipv4: &str) -> Vec<Value> {
-    let route = |address: &str| {
-        let hosts = ["server".parse().unwrap()].into();
-        (address.to_owned(), Route { hosts, target: Target::Port(8080) })
-    };
-    let addresses =
-        ["example.org", "example.org/charts", "mail.example.org", "a.localhost", "mylocalhost"];
-    let routes = addresses.map(route).into();
-    let modules = [
-        json!({ "name": "mail.example.org" }),
-        json!({ "name": "example.org", "type": "MX", "content": "mail.example.org", "priority": 10 }),
+// r[provider.deleted] r[provider.names]
+#[tokio::test(start_paused = true)]
+async fn the_records_of_a_new_zone_are_deleted_by_name() {
+    let server = Server::default();
+    server.zone("example.org", &[a("www.example.org", "203.0.113.1")]);
+    server.zone("example.net", &[a("example.net", "203.0.113.1")]);
+    let txt = json!({ "name": "example.org", "type": "TXT", "content": "v=spf1 -all", "ttl": 1,
+        "proxied": false });
+    let mut run = Run::new("cloudflare", zone(&json!([txt])));
+    run.records = json!([a("example.org", "203.0.113.7")]);
+    let lines = [
+        "! zone/example.net  is not declared",
+        r#"~ zone/example.org  min_tls_version "1.0" -> "1.2""#,
+        r#"~ zone/example.org  ssl "full" -> "strict""#,
+        r#"~ zone/example.org  ai_search null -> "disabled", fight_mode false -> true"#,
+        "! record/www.example.org A 203.0.113.1  is not declared",
+        "+ record/example.org A 203.0.113.7",
+        r#"+ record/example.org TXT "v=spf1 -all""#,
+        "+ rules/example.org/http_config_settings",
+        "+ rules/example.org/http_request_cache_settings",
     ];
-    let address = Address { ipv4: Some(ipv4.to_owned()), ipv6: Some("2001:db8::7".to_owned()) };
-    let mut records = records(&Declared { routes, ..Declared::default() }, &modules, &[address]);
-    // Only the name `localhost` itself is private.
-    assert_eq!(records.extract_if(.., |it| it["name"] == "mylocalhost").count(), 2);
-    records
-}
+    assert_eq!(run.deploy(&server).await, lines);
 
-// r[provider.diff] r[provider.repeat]
-#[tokio::test]
-async fn google_cloud_makes_what_is_missing_once() {
-    let (vendor, zone) = (Vendor::default(), "us-central1-a");
-    assert_eq!(vendor.google_cloud(zone, "small", true).await.unwrap(), NOTHING);
-    let changes = [
-        "POST projects/example/serviceAccounts",
-        "POST storage/v1/b",
-        "PUT b/log/iam",
-        "POST example/global/firewalls",
-        "POST regions/us-central1/addresses",
-        "POST zones/us-central1-a/instances",
-    ];
-    assert_eq!(vendor.google_cloud(zone, "small", false).await.unwrap(), changes);
-    assert_eq!(vendor.google_cloud(zone, "small", false).await.unwrap(), NOTHING);
-
-    let resources = vendor.resources();
-    let machine = resources.iter().find(|(url, _)| url.ends_with("/instances/server")).unwrap().1;
-    assert_eq!(machine["networkInterfaces"][0]["accessConfigs"][0]["natIP"], "203.0.113.7");
-    let credential = machine["metadata"]["items"][0]["value"].as_str().unwrap();
-    assert_eq!(serde_json::from_str::<Value>(credential).unwrap()["name"], "server");
-}
-
-// r[provider.identity]
-#[tokio::test]
-async fn a_host_has_one_machine() {
-    let vendor = Vendor::default();
-    vendor.google_cloud("us-central1-a", "small", false).await.unwrap();
-    let before = vendor.resources();
-    for (zone, ty) in [("europe-west1-b", "small"), ("us-central1-a", "large")] {
-        let error = vendor.google_cloud(zone, ty, false).await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "`server` is `https://compute.googleapis.com/zones/us-central1-a/machineTypes/small`: \
-             declare it so, or change it"
-        );
-        assert_eq!(vendor.resources(), before);
-    }
-}
-
-const ELSEWHERE: &str = "has a machine elsewhere: declare none in this project";
-
-// r[provider.identity]
-#[tokio::test]
-async fn a_log_host_that_runs_elsewhere_gets_no_machine() {
-    // It is down, so only the storage says that it exists.
-    let vendor = Vendor::default();
-    vendor.open_log();
-    let error = vendor.google_cloud("us-central1-a", "small", false).await.unwrap_err();
-    assert_eq!(error.to_string(), format!("`server` {ELSEWHERE}"));
+    let lines = run.delete("record/www.example.org A 203.0.113.1").deploy(&server).await;
+    assert_eq!(lines[1], "- record/www.example.org A 203.0.113.1");
     assert!(
-        vendor.resources().keys().all(|url| !url.contains("/zones/") && !url.contains("/regions/"))
+        lines[2].starts_with(r#"~ rules/example.org/http_config_settings  description "" -> "#)
     );
+    assert_eq!(lines.len(), 4);
 
-    // The machine that it has uses an address with its name.
-    let url =
-        "https://compute.googleapis.com/compute/v1/projects/example/regions/x/addresses/server";
-    let address = json!({ "name": "server", "status": "IN_USE" });
-    vendor.0.lock().unwrap().resources.insert(url.to_owned(), address);
-    let error = vendor.google_cloud("us-central1-a", "small", false).await.unwrap_err();
-    assert_eq!(error.to_string(), format!("`server` {ELSEWHERE}"));
+    // From now on, the zone has the declared records and no other.
+    server.insert_record("example.org", &a("old.example.org", "203.0.113.1"));
+    run.records = json!([a("example.org", "203.0.113.8")]);
+    let lines = [
+        "! zone/example.net  is not declared",
+        "- record/example.org A 203.0.113.7",
+        "- record/old.example.org A 203.0.113.1",
+        "+ record/example.org A 203.0.113.8",
+    ];
+    assert_eq!(run.deploy(&server).await, lines);
+
+    run.records = json!([a("a.badexample.org", "203.0.113.7")]);
+    let error =
+        "no zone in `cloudflare.zones` contains the record `a.badexample.org A 203.0.113.7`";
+    assert_eq!(run.run(&server, false).await.1.unwrap_err().root_cause().to_string(), error);
+    run.resources = json!({ "zones": { "example.com": zone(&json!([]))["zones"]["example.org"] } });
+    assert!(run.error(&server).await.starts_with("the token does not reach a zone `example.com`"));
 }
 
-// r[provider.identity]
-#[tokio::test]
-async fn a_deleted_machine_is_made_again() {
-    let vendor = Vendor::default();
-    vendor.google_cloud("us-central1-a", "small", false).await.unwrap();
-    vendor.open_log();
-    assert_eq!(vendor.google_cloud("us-central1-a", "small", false).await.unwrap(), NOTHING);
-    vendor.delete_machines();
-    let changes = ["POST regions/europe-west1/addresses", "POST zones/europe-west1-b/instances"];
-    assert_eq!(vendor.google_cloud("europe-west1-b", "large", false).await.unwrap(), changes);
-}
-
-// r[provider.identity]
-#[tokio::test]
-async fn a_host_that_the_log_knows_gets_no_machine() {
-    let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
-    let (log, vendor) = (store.log(Author::Locket), Vendor::default());
-    vendor.open_log();
-    let make = async |shows| {
-        vendor.machines(&json!({ "web": "small" }), "us-central1-a", log.clone(), shows).await
-    };
-    let publish = async |connected: Option<&Connected>, switched: Option<&Switched>| {
-        let mut batch = Batch::after(log.read(&[], None).await.position);
-        batch.publish("web", connected);
-        batch.publish("web", switched);
-        log.append(batch).await.unwrap();
-    };
-    let switched = Switched { number: 1, outcome: Outcome::Switched };
-    for (connected, switched) in [(Some(&Connected::Connected), None), (None, Some(&switched))] {
-        publish(connected, switched).await;
-        assert_eq!(make(false).await.unwrap_err().to_string(), format!("`web` {ELSEWHERE}"));
+// r[provider.conflict]
+#[tokio::test(start_paused = true)]
+async fn a_record_that_remains_excludes_no_declared_one() {
+    let server = Server::default();
+    let alias = json!({ "name": "www.example.org", "type": "CNAME", "content": "example.net" });
+    server.zone("example.org", &[alias]);
+    let mut run = Run::new("cloudflare", zone(&json!([a("www.example.org", "203.0.113.1")])));
+    let before = server.state();
+    let (old, new) = ("record/www.example.org CNAME example.net", "record/www.example.org A");
+    for shows in [true, false] {
+        let (lines, result) = run.run(&server, shows).await;
+        assert_eq!(lines, [""; 0]);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains(old) && error.contains(new), "{error}");
+        assert_eq!(server.state(), before);
     }
+    let lines = run.delete(old).deploy(&server).await;
+    assert!(lines.contains(&format!("- {old}")), "{lines:#?}");
 
-    publish(None, None).await;
-    vendor.changes();
-    let changes = ["POST regions/us-central1/addresses", "POST zones/us-central1-a/instances"];
-    assert_eq!(make(false).await.unwrap(), changes);
+    // The NS records of a delegated name exclude others, and those of the zone do not.
+    let ns = |name| json!({ "name": name, "type": "NS", "content": "ns.example.net" });
+    let delegated = Server::default();
+    delegated.zone("example.org", &[ns("example.org"), ns("lab.example.org")]);
+    let names = ["example.org", "lab.example.org"].map(|name| a(name, "203.0.113.1"));
+    let declared = Run::new("cloudflare", zone(&json!(names)));
+    let error = declared.error(&delegated).await;
+    assert!(error.contains("`record/lab.example.org NS ns.example.net` is not"), "{error}");
+    declared.delete("record/lab.example.org NS ns.example.net").deploy(&delegated).await;
+    // A TXT record can have the name of any other.
+    run.resources = zone(&json!([a("www.example.org", "203.0.113.1"),
+        { "name": "www.example.org", "type": "TXT", "content": "text" }]));
+    assert_eq!(run.deploy(&server).await, [r#"+ record/www.example.org TXT "text""#]);
+
+    // The record of another product remains in every zone.
+    let mut foreign = a("mail.example.org", "203.0.113.2");
+    foreign["meta"] = json!({ "read_only": true });
+    server.insert_record("example.org", &foreign);
+    assert_eq!(run.deploy(&server).await, [""; 0]);
+    run.resources = zone(&json!([
+        { "name": "mail.example.org", "type": "CNAME", "content": "example.net" }]));
+    let error = "`record/mail.example.org A 203.0.113.2` is not declared and excludes \
+        `record/mail.example.org CNAME example.net`: another product of Cloudflare manages it";
+    assert_eq!(run.error(&server).await, error);
 }
 
-// r[provider.diff] r[provider.repeat] r[provider.names]
-#[tokio::test]
-async fn cloudflare_has_the_desired_records_and_no_other() {
-    let vendor = Vendor::cloudflare();
-    let before = vendor.resources();
-    assert_eq!(vendor.records("203.0.113.7", true).await.unwrap(), NOTHING);
-    let changes = vendor.records("203.0.113.7", false).await.unwrap();
-    assert_eq!(changes[0], "DELETE example.org/dns_records/old");
-    // A mail server and two names with two addresses, and the rules.
-    assert_eq!(changes[1..6], ["POST zones/example.org/dns_records"; 5]);
-    assert_eq!(changes[6], "PUT phases/http_config_settings/entrypoint");
-    assert_eq!(changes[7], "PUT phases/http_request_cache_settings/entrypoint");
-    assert_eq!(changes.len(), 8);
-    assert_eq!(vendor.records("203.0.113.7", false).await.unwrap(), NOTHING);
+// r[provider.schema]
+#[tokio::test(start_paused = true)]
+async fn a_field_that_does_not_exist_is_named() {
+    let mut misspelled = project("us-central1-a", "small", 20, &["server"]);
+    misspelled["machines"]["server"]["snapshot"] = 7.into();
+    let mut wrong = project("us-central1-a", "small", 20, &["server"]);
+    wrong["machines"]["server"]["disk"] = "20".into();
+    let role = json!({ "repositories": {}, "organizations": { "lab": {
+        "settings": {}, "members": { "alice": "owner" } } } });
+    let mut other = zone(&json!([]));
+    other["zones"]["example.org"]["setings"] = json!({});
+    for (vendor, resources, path) in [
+        (
+            "google-cloud",
+            misspelled,
+            "machines.server.snapshot: unknown field `snapshot`, expected one of `type`, `disk`, \
+            `snapshots`, `allowed`",
+        ),
+        ("google-cloud", wrong, "machines.server.disk: invalid type"),
+        ("github", role, "organizations.lab.members.alice: unknown variant `owner`"),
+        ("cloudflare", other, "zones.example.org.setings: unknown field `setings`"),
+    ] {
+        let run = Run { is_native: true, ..Run::new(vendor, resources) };
+        let error = run.run(&Server::default(), true).await.1.unwrap_err().to_string();
+        assert!(error.starts_with(path), "{error}");
+    }
+}
 
-    let after = vendor.resources();
-    assert!(before.iter().all(|(url, it)| url.contains("example.org") || after[url] == *it));
-    let proxied = after.values().filter(|it| it["proxied"] == true).map(line);
-    let proxied: Vec<_> = proxied.filter(|line| line.starts_with("example.org")).collect();
-    assert_eq!(proxied, ["example.org A 203.0.113.7", "example.org AAAA 2001:db8::7"]);
+// r[provider.deleted] r[provider.data]
+#[tokio::test(start_paused = true)]
+async fn a_repository_is_deleted_by_name() {
+    let server = Server::default();
+    server.organization("lab", &["alice", "bob"]);
+    let notes = json!({});
+    let resources = json!({
+        "organizations": { "lab": { "settings": { "blog": "https://example.org" },
+            "members": { "Alice": "admin", "carol": "member" } } },
+        "repositories": { "lab/notes": notes, "alice/old": notes } });
+    let mut run = Run::new("github", resources);
+    let lines = [
+        r#"~ organization/lab  blog null -> "https://example.org""#,
+        "+ member/lab/carol",
+        "- member/lab/bob",
+        "+ repository/alice/old",
+        "+ repository/lab/notes",
+    ];
+    assert_eq!(run.deploy(&server).await, lines);
 
-    // The host has moved.
-    let changes = vendor.records("203.0.113.8", false).await.unwrap();
-    assert_eq!(changes.iter().filter(|it| it.starts_with("DELETE")).count(), 2);
-    assert_eq!(changes.iter().filter(|it| it.starts_with("POST")).count(), 2);
-    assert_eq!(changes.len(), 4);
+    // An archived repository changes, and is archived again.
+    run.resources["repositories"]["alice/old"]["archived"] = true.into();
+    assert_eq!(run.deploy(&server).await, ["~ repository/alice/old  archived false -> true"]);
+    run.resources["repositories"]["alice/old"]["has_wiki"] = true.into();
+    assert_eq!(run.deploy(&server).await, ["~ repository/alice/old  has_wiki false -> true"]);
 
-    let other = [json!({ "name": "a.badexample.org", "type": "A", "content": "203.0.113.7" })];
-    assert_eq!(
-        cloudflare::apply(&vendor.account(false), &other).await.unwrap_err().to_string(),
-        "the token in `cloudflare.secret` does not reach the zone of `a.badexample.org A 203.0.113.7`"
-    );
+    run.resources["repositories"].as_object_mut().unwrap().remove("lab/notes");
+    assert_eq!(run.deploy(&server).await, ["! repository/lab/notes  is not declared"]);
+    let lines = run.delete("repository/lab/notes").deploy(&server).await;
+    assert_eq!(lines, ["- repository/lab/notes"]);
+}
+
+/// Returns a project with the log in the bucket `log`, and these machines.
+fn project(zone: &str, ty: &str, disk: u64, machines: &[&str]) -> Value {
+    let allowed = json!([{ "IPProtocol": "tcp", "ports": ["22", "443"] }]);
+    let machine = json!({ "type": ty, "disk": disk, "snapshots": 7, "allowed": allowed });
+    let machines = machines.iter().map(|name| ((*name).to_owned(), machine.clone()));
+    json!({ "project": "example", "zone": zone, "image": "global/images/locket",
+        "log": "log", "log_hosts": ["server"], "machines": machines.collect::<Value>() })
+}
+
+// r[provider.data] r[provider.deleted] r[provider.secret]
+#[tokio::test(start_paused = true)]
+async fn a_machine_is_deleted_by_name() {
+    let (server, zone) = (Server::default(), "us-central1-a");
+    let run = Run::new("google-cloud", project(zone, "small", 20, &["server"]));
+    let lines = [
+        "+ service-account/locket",
+        "+ bucket/log",
+        "+ access/log  serviceAccount:locket@example.iam.gserviceaccount.com",
+        "+ firewall/server",
+        "+ schedule/server",
+        "+ address/server",
+        "+ machine/server",
+    ];
+    assert_eq!(run.deploy(&server).await, lines);
+    let machine = server.get("zones/us-central1-a/instances/server");
+    assert_eq!(machine["metadata"]["items"][0]["value"], CREDENTIAL);
+    let disk = server.get("zones/us-central1-a/disks/server");
+    assert_eq!(machine["networkInterfaces"][0]["accessConfigs"][0]["natIP"], "203.0.113.7");
+    assert!(disk["resourcePolicies"][0].as_str().unwrap().ends_with("/resourcePolicies/server"));
+
+    let mut larger = project(zone, "small", 30, &["server"]);
+    larger["machines"]["server"]["snapshots"] = 0.into();
+    let lines = [
+        r#"~ disk/server  sizeGb "20" -> "30""#,
+        "~ disk/server  snapshots off",
+        "- schedule/server",
+    ];
+    assert_eq!(Run::new("google-cloud", larger).deploy(&server).await, lines);
+    let error = "`disk/server` has 30 GiB, and a disk can't become smaller than it is";
+    assert_eq!(run.run(&server, false).await.1.unwrap_err().root_cause().to_string(), error);
+
+    let none = Run::new("google-cloud", project(zone, "small", 20, &[]));
+    let kept = ["machine", "disk", "address", "firewall"];
+    let kept = kept.map(|kind| format!("! {kind}/server  is not declared"));
+    assert_eq!(none.deploy(&server).await[..4], kept);
+    let lines = none.delete("machine/server").run(&server, false).await.0;
+    let after = ["- machine/server", &kept[1], "- address/server", "- firewall/server"];
+    assert_eq!(lines[..4], after);
+    assert_eq!(server.get("zones/us-central1-a/disks/server")["sizeGb"], "30");
+}
+
+// r[provider.secret]
+#[tokio::test(start_paused = true)]
+async fn the_log_of_a_provider_contains_no_secret() {
+    let server = Server::default();
+    let resources = project("us-central1-a", "small", 20, &["server"]);
+    let mut provider = Run::new("google-cloud", resources).load(&server, false).await;
+    provider.run(|it| it.hosts = Some(Vec::new())).await.unwrap();
+    provider.run(|_| {}).await.unwrap();
+    let is_free = |text: &[u8]| {
+        let has = |secret: &str| text.windows(secret.len()).any(|it| it == secret.as_bytes());
+        !has(TOKEN) && !has(CREDENTIAL)
+    };
+    let mut bodies = 0;
+    for event in provider.log.read(&[Key::ALL], Some(0.into())).await.events {
+        let Some(value) = event.value else { continue };
+        assert!(is_free(value.bytes()));
+        for digest in value.blobs() {
+            let blob = load_into(&provider.log, *digest, || Ok(Vec::new())).await;
+            assert!(is_free(&blob.unwrap().unwrap()));
+            bodies += 1;
+        }
+    }
+    assert!(bodies > 20);
+
+    let resources = project("us-central1-a", "none", 20, &["server"]);
+    let error = Run::new("google-cloud", resources).run(&Server::default(), false).await.1;
+    let error = format!("{:?}", error.unwrap_err());
+    assert!(error.contains("status 400") && is_free(error.as_bytes()), "{error}");
+}
+
+// r[provider.identity]
+#[tokio::test(start_paused = true)]
+async fn a_host_has_one_machine() {
+    const ELSEWHERE: &str = "has a machine elsewhere: declare none in this project";
+    let (server, zone) = (Server::default(), "us-central1-a");
+    // A log without a storage has a machine in another zone.
+    let mut europe = project("europe-west1-b", "small", 20, &["server"]);
+    Run::new("google-cloud", europe.clone()).deploy(&server).await;
+    europe["zone"] = zone.into();
+    let error = Run::new("google-cloud", europe).error(&server).await;
+    assert!(error.ends_with("/instances/server` is not in the zone `us-central1-a`"), "{error}");
+
+    let server = Server::default();
+    let small = Run::new("google-cloud", project(zone, "small", 20, &["server"]));
+    let none = Run::new("google-cloud", project(zone, "small", 20, &[]));
+    none.deploy(&server).await;
+
+    // The log host is down, so only the storage says that it exists.
+    server.insert("storage/v1/b/log/o/manifest", json!({}));
+    assert!(small.error(&server).await.ends_with(ELSEWHERE));
+    // The log knows the host.
+    let mut web = Run::new("google-cloud", project(zone, "small", 20, &["web"]));
+    web.hosts = vec!["web".to_owned()];
+    assert!(web.error(&server).await.ends_with(ELSEWHERE));
+    web.hosts.clear();
+    assert!(web.deploy(&server).await.contains(&"+ machine/web".to_owned()));
+
+    // A machine that the user has deleted is made again, with its disk.
+    web.hosts = vec!["web".to_owned()];
+    let large = Run { resources: project(zone, "large", 20, &["web"]), ..web.clone() };
+    assert!(large.error(&server).await.ends_with("/small`: declare it so, or change it"));
+    server.delete_machine("web");
+    let elsewhere = project("europe-west1-b", "small", 20, &["web"]);
+    let elsewhere = Run { resources: elsewhere, ..web.clone() };
+    assert!(elsewhere.run(&server, false).await.1.is_err());
+    assert_eq!(server.get("zones/europe-west1-b/instances/web"), Value::Null);
+    assert!(large.run(&server, false).await.0.contains(&"+ machine/web".to_owned()));
 }
 
 // r[provider.address]
 #[tokio::test]
-async fn records_change_when_every_public_host_has_an_address() {
+async fn records_need_the_address_of_every_public_host() {
     let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
-    let (log, vendor) = (store.log(Author::Locket), Vendor::cloudflare());
-    let publish = async |host, ipv4: &str| {
+    let log = store.log(Author::Locket);
+    let publish = async |host: &str, ipv4: &str| {
         let mut batch = Batch::after(log.read(&[], None).await.position);
-        batch.publish(host, Some(&Address { ipv4: Some(ipv4.to_owned()), ipv6: None }));
+        let ipv6 = Some("2001:db8::7".to_owned());
+        batch.publish(host, Some(&Address { ipv4: Some(ipv4.to_owned()), ipv6 }));
         log.append(batch).await.unwrap();
     };
-    let names = async |public: &[&str], modules: &[Value]| {
-        let public = public.iter().map(|host| host.parse().unwrap()).collect();
-        let next = Declared { public, ..Declared::default() };
-        super::names(Some(&vendor.account(false)), &log, &next, modules).await?;
-        anyhow::Ok(vendor.changes().into_iter().filter(|it| !it.contains("phases")).count())
+    let route = |address: &str| {
+        let hosts = ["server".parse().unwrap()].into();
+        (address.to_owned(), Route { hosts, target: Target::Port(8080) })
     };
-    let mail = [json!({ "name": "mail.example.org" })];
-
-    // A locket without a public host has the records with a type.
-    let text = [json!({ "name": "example.org", "type": "TXT", "content": "\"v=spf1 -all\"" })];
-    assert_eq!(names(&[], &text).await.unwrap(), 2);
-
-    // The address of `spare` is not known yet, and one that is no longer public does not count.
+    let addresses = ["example.org", "example.org/charts", "mail.example.org", "a.localhost"];
+    let public = ["server", "spare"].map(|host| host.parse().unwrap()).into();
+    let next = Declared { routes: addresses.map(route).into(), public, ..Declared::default() };
+    let modules = [
+        json!({ "name": "mail.example.org" }),
+        json!({ "name": "example.org", "type": "MX", "content": "mail.example.org" }),
+    ];
+    // One that is no longer public does not count.
     publish("former", "203.0.113.9").await;
     publish("server", "203.0.113.7").await;
-    let before = vendor.resources();
-    let error = names(&["server", "spare"], &mail).await.unwrap_err().to_string();
-    assert_eq!(error, "the public host `spare` has no address yet: run `locket deploy` again");
-    assert_eq!(vendor.resources(), before);
+    assert_eq!(records(&log, &next, &modules).await.1, ["spare".parse().unwrap()]);
 
     publish("spare", "203.0.113.8").await;
-    assert_eq!(names(&["server", "spare"], &mail).await.unwrap(), 3);
+    let (records, unknown) = records(&log, &next, &modules).await;
+    assert_eq!(unknown, []);
+    let proxied = records.iter().filter(|it| it["proxied"] == true).map(line);
+    let proxied: BTreeSet<_> = proxied.collect();
+    let expected = ["A 203.0.113.7", "A 203.0.113.8", "AAAA 2001:db8::7"];
+    assert_eq!(proxied, expected.map(|it| format!("example.org {it}")).into());
+    assert_eq!(records.len(), 9);
 }
 
-// r[provider.data]
+// r[provider.identity]
 #[tokio::test]
-async fn an_interrupted_run_is_completed_by_the_next_one() {
-    let (machines, names) = (Vendor::default(), Vendor::cloudflare());
-    let make =
-        async |machines: &Vendor| machines.google_cloud("us-central1-a", "small", false).await;
-    let count = make(&machines).await.unwrap().len();
-    names.records("203.0.113.7", false).await.unwrap();
-    for requests in 0.. {
-        let (google, cloudflare) = (Vendor::default(), Vendor::cloudflare());
-        google.fail_after(Some(requests));
-        cloudflare.fail_after(Some(requests));
-        let first = make(&google).await;
-        let pointed = cloudflare.records("203.0.113.7", false).await;
-        // Compute Engine completes what it was asked for.
-        google.fail_after(None);
-        cloudflare.fail_after(None);
-        make(&google).await.unwrap();
-        cloudflare.records("203.0.113.7", false).await.unwrap();
-        assert_eq!(google.resources(), machines.resources());
-        assert_eq!(cloudflare.resources(), names.resources());
-        if first.is_ok() && pointed.is_ok() {
-            assert!(requests > 2 * count);
-            break;
+async fn the_log_knows_its_hosts() {
+    let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
+    let log = store.log(Author::Locket);
+    let mut batch = Batch::after(log.read(&[], None).await.position);
+    batch.publish("web", Some(&Connected::Connected));
+    batch.publish("server", Some(&Switched { number: 1, outcome: Outcome::Switched }));
+    log.append(batch).await.unwrap();
+    assert_eq!(hosts(&log).await.into_iter().collect::<BTreeSet<_>>(), {
+        ["server", "web"].map(str::to_owned).into()
+    });
+}
+
+/// Returns a configuration of a vendor with some of a few resources, each with some value.
+fn random_run(vendor: &'static str, random: &mut StdRng) -> Run {
+    let mut some = |names: &[&str]| -> Vec<String> {
+        let names = names.iter().filter(|_| random.random_ratio(2, 3));
+        names.map(|name| (*name).to_owned()).collect()
+    };
+    let names = some(&["a", "b", "c", "d"]);
+    let users = some(&["bob", "carol", "dave"]);
+    let phases = some(&["http_request_cache_settings", "http_request_origin"]);
+    let is_first = random.random();
+    let resources = match vendor {
+        "cloudflare" => {
+            let records = names.iter().map(|name| match random.random_range(0..3) {
+                0 => json!({ "name": format!("{name}.example.org"), "type": "CNAME",
+                    "content": "Example.net.", "ttl": 1, "proxied": is_first }),
+                _ => a(
+                    &format!("{name}.example.org"),
+                    ["203.0.113.1", "203.0.113.2"].choose(random).unwrap(),
+                ),
+            });
+            let mut zones = zone(&records.collect());
+            let zone = &mut zones["zones"]["example.org"];
+            zone["settings"]["ssl"] = (*["strict", "full"].choose(random).unwrap()).into();
+            zone["bots"]["fight_mode"] = random.random::<bool>().into();
+            for phase in phases {
+                let action = ["set_cache_settings", "route"].choose(random).unwrap();
+                zone["rules"][phase] = json!([{ "expression": "true", "action": action }]);
+            }
+            zones
+        }
+        "github" => {
+            let mut repository = |name: &String| {
+                let (owner, wiki) = (
+                    ["lab", "alice"][usize::from(name > &"b".to_owned())],
+                    random.random::<bool>(),
+                );
+                (
+                    format!("{owner}/{name}"),
+                    json!({ "private": random.random::<bool>(),
+                    "has_wiki": wiki, "archived": random.random::<bool>() }),
+                )
+            };
+            let repositories: Value = names.iter().map(&mut repository).collect();
+            let mut members: BTreeMap<_, _> = users
+                .into_iter()
+                .map(|user| (user, ["admin", "member"].choose(random).unwrap()))
+                .collect();
+            members.insert("alice".to_owned(), &"admin");
+            // The repositories of a user are read if one is declared.
+            let mut repositories = repositories;
+            repositories["alice/z"] =
+                json!({ "private": true, "has_wiki": false, "archived": false });
+            json!({ "repositories": repositories, "organizations": { "lab": {
+                "settings": { "blog": format!("a{}", names.concat()) }, "members": members } } })
+        }
+        _ => {
+            let names: Vec<_> = names.iter().map(String::as_str).collect();
+            let disk = random.random_range(10..13);
+            let mut project = project("us-central1-a", "small", disk, &names);
+            if is_first {
+                for (_, machine) in project["machines"].as_object_mut().into_iter().flatten() {
+                    machine["snapshots"] = 0.into();
+                    machine["allowed"] = json!([]);
+                }
+            }
+            for bucket in users {
+                project["buckets"][&bucket] = json!({ "location": "US" });
+            }
+            project
+        }
+    };
+    Run::new(vendor, resources)
+}
+
+/// Deploys a configuration to what another one and changes by hand have left, with failures in
+/// between, and compares the result with that of an empty account.
+// r[provider.repeat] r[provider.data] r[provider.deleted]
+#[test]
+fn every_state_becomes_the_declared_one() {
+    let number = |name: &str| env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
+    let start = number("SEED").unwrap_or_else(rand::random);
+    let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { 100 });
+    for seed in (0..seeds).map(|n| start.wrapping_add(n)) {
+        println!("SEED={seed}");
+        let runtime =
+            Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+        for vendor in VENDORS {
+            // A component runs the same function, and takes more time.
+            let is_native = !seed.is_multiple_of(100);
+            let random = &mut StdRng::seed_from_u64(seed);
+            runtime.block_on(converge(vendor, is_native, random));
         }
     }
 }
 
-#[test]
-fn a_resource_can_have_more_fields_and_another_order() {
-    let present = json!({ "a": [{ "b": 1, "c": 2 }, { "b": 3 }], "d": null });
-    assert!(contains(&present, &json!({ "a": [{ "b": 3 }, { "b": 1 }] })));
-    assert!(!contains(&present, &json!({ "a": [{ "b": 3 }] })));
-    assert!(!contains(&Value::Null, &json!({ "a": 1 })));
-}
+async fn converge(vendor: &'static str, is_native: bool, random: &mut StdRng) {
+    let empty = || {
+        let server = Server::default();
+        match vendor {
+            "cloudflare" => server.zone("example.org", &[]),
+            "github" => server.organization("lab", &["alice"]),
+            _ => {}
+        }
+        server
+    };
+    let (server, old) = (empty(), Run { is_native, ..random_run(vendor, random) });
+    old.deploy(&server).await;
+    server.change_by_hand(vendor, random);
+    let mut new = Run { is_native, ..random_run(vendor, random) };
+    // A disk does not become smaller.
+    let machines = new.resources.get_mut("machines").and_then(Value::as_object_mut);
+    machines.into_iter().flatten().for_each(|(_, machine)| machine["disk"] = 20.into());
 
-#[test]
-fn a_misspelled_field_is_named() {
-    let configuration = json!({ "log": { "hosts": [], "storage": "", "mirrors": [] }, "hosts": {},
-        "google-cloud": { "project": "example", "zones": "us-central1-a" } });
-    let error = serde_json::from_value::<Configuration>(configuration).err().unwrap().to_string();
-    assert!(error.contains("unknown field `zones`"), "{error}");
+    // What holds data remains until it is named.
+    let (before, state) = (server.data(), server.state());
+    let diff = loop {
+        let (lines, result) = new.run(&server, true).await;
+        assert_eq!(server.state(), state);
+        let Err(error) = result else { break lines };
+        // A record that has to go first is named.
+        let error = error.root_cause().to_string();
+        new.deletes.push(error.rsplit('\'').nth(1).expect(&error).to_owned());
+    };
+    server.fail(Some(StdRng::from_rng(random)));
+    let mut attempts = 0;
+    let lines = loop {
+        let (lines, result) = new.run(&server, false).await;
+        attempts += 1;
+        assert!(attempts < 100, "{result:#?}");
+        if result.is_ok() {
+            break lines;
+        }
+    };
+    if attempts == 1 {
+        assert_eq!(lines, diff);
+    }
+    server.fail(None);
+    let after = server.data();
+    assert!(before.is_subset(&after), "{before:#?} {after:#?}");
+    let lines = [lines, new.deploy(&server).await].concat();
+
+    let kept =
+        lines.iter().filter_map(|line| line.strip_prefix("! ")?.strip_suffix("  is not declared"));
+    new.deletes.extend(kept.map(str::to_owned));
+    new.deploy(&server).await;
+    // A machine that is gone no longer uses its firewall rule.
+    let lines = new.deploy(&server).await;
+    assert!(lines.is_empty(), "{lines:#?}");
+    let other = empty();
+    new.deploy(&other).await;
+    let (state, expected) = (server.state(), other.state());
+    let differs = |path: &&String| state.get(*path) != expected.get(*path);
+    if let Some(path) = state.keys().chain(expected.keys()).find(differs) {
+        assert_eq!(state.get(path), expected.get(path), "{path}");
+    }
 }

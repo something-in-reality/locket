@@ -12,20 +12,20 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, future, stream};
 use jiff::Timestamp;
 use locket_core::{
-    App, AppName, AppendError, Archive, Argument, Author, Batch, Configuration, Connected,
-    Declared, Digest, Encoded, Encrypted, Failed, HostName, Log, Machine, Outcome, Position,
-    Record, Route, Saved, SecretKey, Signed, Step, Switched, System, Target, derive_key,
-    is_private, load_into,
+    App, AppName, AppendError, Archive, Argument, Batch, Configuration, Connected, Declared,
+    Digest, Encoded, Encrypted, Failed, HostName, Log, Machine, Outcome, Position, Record, Route,
+    Saved, SecretKey, Signed, Step, Switched, System, Target, derive_key, is_private, load_into,
 };
-use locket_log::{Store, storage};
 use locket_net::{Net, Public};
-use locket_runtime::{LinkError, Runtime, Shape, World, begin, link};
+use locket_runtime::{LinkError, Shape, World, begin, link};
 use tokio::time::{Instant, timeout};
 
 use crate::{
-    diff, key,
-    nix::{self, Nix},
-    providers,
+    diff,
+    host::web::Internet,
+    key,
+    nix::{self, Makes, Nix},
+    providers::{self, Provider},
 };
 
 /// The contents of an archive that the log does not have.
@@ -39,6 +39,7 @@ pub(crate) struct Locket<L> {
     pub(crate) nix: Nix,
     pub(crate) declared: nix::Configuration,
     pub(crate) log: L,
+    pub(crate) providers: Vec<Provider<Internet>>,
 }
 
 /// What the log contains.
@@ -75,28 +76,49 @@ impl Linked {
     }
 }
 
-/// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is set.
-pub(crate) async fn open(shows: Option<bool>) -> Result<Locket<impl Log>> {
+/// Connects to the log.
+pub(crate) async fn open() -> Result<Locket<impl Log>> {
     let (key, nix) = (key::locket()?, Nix::new()?);
     let declared = nix.configuration().await?;
     let host = declared.log.hosts[0].clone();
     let net = Net::locket(key.clone(), Public).await?;
     let log = net.log(derive_key(&key, &host.to_string()).public());
-    let locket = Locket { key, nix, declared, log };
-    // r[provider.failed]
-    if let Some(shows) = shows {
-        providers::machines(&locket, shows).await?;
+    Ok(Locket { key, nix, declared, log, providers: Vec::new() })
+}
+
+/// Connects to the log. Before that, it makes the machines, or prints what would change if `shows` is
+/// set.
+pub(crate) async fn apply(shows: bool, deletes: &[String]) -> Result<Locket<impl Log>> {
+    let mut locket = open().await?;
+    let Locket { key, nix, declared, providers, .. } = &mut locket;
+    let all = nix.providers().await?;
+    if !all.is_empty() {
+        nix.build(&None, &all.values().map(|it| &*it.outputs).collect::<Vec<_>>()).await?;
     }
-    if timeout(Duration::from_secs(5), locket.log.read(&[], None)).await.is_err() {
-        eprintln!("waiting for `{host}`, which serves the log");
-        locket.log.read(&[], None).await;
+    *providers = providers::load(all, declared, key, shows, deletes).await?;
+    // r[provider.failed]
+    for provider in providers.iter_mut().filter(|it| it.makes == Makes::Machines) {
+        provider.run(|_| {}).await?;
+    }
+    locket.wait().await;
+    let hosts = providers::hosts(&locket.log).await;
+    for provider in locket.providers.iter_mut().filter(|it| it.makes == Makes::Machines) {
+        provider.run(|known| known.hosts = Some(hosts.clone())).await?;
     }
     Ok(locket)
 }
 
 impl<L: Log> Locket<L> {
+    /// Waits until the log answers.
+    pub(crate) async fn wait(&self) {
+        if timeout(Duration::from_secs(5), self.log.read(&[], None)).await.is_err() {
+            eprintln!("waiting for `{}`, which serves the log", self.declared.log.hosts[0]);
+            self.log.read(&[], None).await;
+        }
+    }
+
     /// Prints what a deployment would change.
-    pub(crate) async fn diff(&self) -> Result<()> {
+    pub(crate) async fn diff(&mut self) -> Result<()> {
         let deployed = self.deployed().await?;
         let (hosts, linked) = self.prepare(&deployed).await?;
         let steps = self.steps(&deployed.configuration.hosts, &hosts, &linked).await?;
@@ -111,40 +133,61 @@ impl<L: Log> Locket<L> {
             diff::app(app, &worlds)
         }));
         changes.extend(steps);
-        println!("{}", if changes.is_empty() { "no changes".into() } else { changes.join("\n") });
+        for line in &changes {
+            println!("{line}");
+        }
+        if let Some(host) = self.provide(&declared, &records, Makes::Records).await? {
+            bail!("the public host `{host}` has no address yet: run `locket deploy` again");
+        }
+        self.provide(&declared, &records, Makes::Others).await?;
+        let mut provided = self.providers.iter().flat_map(|it| &it.lines);
+        if changes.is_empty() && provided.all(|line| line.starts_with('!')) {
+            println!("no changes");
+        }
         let saved = self.log.read(&[Saved::key("")], None).await.events;
         for line in diff::unsaved(&saves, &saved, Timestamp::now()) {
             println!("{line}");
         }
-        let account = providers::cloudflare(&self.key, true)?;
-        providers::names(account.as_ref(), &self.log, &declared, &records).await
+        Ok(())
+    }
+
+    /// Runs the providers that make `makes`. Returns a public host whose address is not known, for
+    /// which no record changes.
+    ///
+    /// Without a provider of records, it prints them.
+    // r[provider.address]
+    async fn provide(
+        &mut self,
+        declared: &Declared,
+        modules: &[serde_json::Value],
+        makes: Makes,
+    ) -> Result<Option<HostName>> {
+        let (records, unknown) = providers::records(&self.log, declared, modules).await;
+        let known = unknown.is_empty().then(|| serde_json::Value::from(records.clone()));
+        let known = known.map(|records| records.to_string());
+        let mut providers = self.providers.iter_mut().filter(|it| it.makes == makes).peekable();
+        if makes == Makes::Records && providers.peek().is_none() {
+            for record in &records {
+                println!("  {}", providers::line(record));
+            }
+            return Ok(None);
+        }
+        for provider in providers {
+            provider.run(|it| it.records.clone_from(&known)).await?;
+        }
+        Ok(unknown.into_iter().next())
     }
 
     /// Returns a line with the steps of each host whose system changes. The app that decides them runs
     /// on a copy of what it reads from the log.
     async fn steps(&self, old: &Hosts, new: &Hosts, next: &Linked) -> Result<Vec<String>> {
         let Some((name, app)) = next.decider() else { return Ok(Vec::new()) };
-        let host = app.hosts.first().context("an app has a host")?;
-        let store = Store::open(storage("memory:///", None)?).await?;
-        let log = store.log(Author::Host(host.clone()));
-        log.store(&fs::read(&next.components[&app.component])?[..]).await?;
-
-        let mut batch = Batch::after(log.read(&[], None).await.position);
         let read = next.worlds[&app.component].reads.keys().map(|ty| ty.as_str().into());
-        let current = self.log.read(&read.collect::<Vec<_>>(), None).await.events.into_iter();
-        batch.events.extend(current.map(|event| (event.key, event.value)));
-        let apps = [(name.clone(), app.clone())].into();
-        begin(&log, &mut batch, &apps, &next.worlds).await;
-        let declared = Encoded::new(&Declared { apps, ..Declared::default() });
-        let next =
-            Configuration { number: 1, hosts: Hosts::new(), declared, commit: String::new() };
-        batch.publish("", Some(&Signed::new(&next, &self.key)));
-        store.log(Author::Locket).append(batch).await?;
-        let next = log.read(&[Signed::<Configuration>::key("")], None).await.events;
-
-        let runtime = Runtime::new(host.clone(), self.host(host), log.clone(), diff::Nothing);
-        let app = runtime.load(name.clone(), app, &next[0]).await;
-        let app = app.map_err(|error| anyhow!("app `{name}`: {error:#}"))?;
+        let current = self.log.read(&read.collect::<Vec<_>>(), None).await.events;
+        let component = fs::read(&next.components[&app.component])?;
+        let (arguments, key) = (app.arguments.clone(), self.key.clone());
+        let (log, app) =
+            diff::load(name, &component, arguments, current, key, diff::Nothing).await?;
         let changed = new.iter().filter_map(|(host, new)| Some((host, old.get(host)?, new)));
         let changed = changed.filter(|(_, old, new)| old.path != new.path);
         let lines = changed.map(async |(host, old, new)| {
@@ -163,7 +206,7 @@ impl<L: Log> Locket<L> {
     }
 
     /// Deploys the configuration, and prints the outcome of each host. Fails if one has not switched.
-    pub(crate) async fn deploy(&self) -> Result<ExitCode> {
+    pub(crate) async fn deploy(&mut self, deletes: &[String]) -> Result<ExitCode> {
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
         let (mut hosts, linked) = self.prepare(&deployed).await?;
@@ -173,14 +216,20 @@ impl<L: Log> Locket<L> {
         let number = deployed.configuration.number + 1;
         let next = Configuration { number, hosts, declared: Encoded::new(declared), commit };
         // A public host orders the certificate of a new name as soon as it has the configuration.
-        let account = providers::cloudflare(&self.key, false)?;
-        let named = providers::names(account.as_ref(), &self.log, declared, records).await;
+        let named = self.provide(declared, records, Makes::Records).await;
         let position = self.publish(&next, &linked).await?;
         println!("deployment {number}");
         let succeeded = self.follow(position, &next, &linked, |line| println!("{line}")).await;
-        // An address was not known yet.
-        if named.is_err() {
-            providers::names(account.as_ref(), &self.log, declared, records).await?;
+        if named?.is_some()
+            && let Some(host) = self.provide(declared, records, Makes::Records).await?
+        {
+            bail!("the public host `{host}` has no address yet: run `locket deploy` again");
+        }
+        self.provide(declared, records, Makes::Others).await?;
+        let lines: Vec<_> = self.providers.iter().flat_map(|it| &it.lines).collect();
+        for id in deletes {
+            let is_deleted = lines.contains(&&format!("- {id}"));
+            ensure!(is_deleted, "`{id}` was not deleted: it is declared, or does not exist");
         }
         Ok(u8::from(!succeeded).into())
     }
@@ -485,8 +534,8 @@ fn routes(
 mod tests {
     use std::{cell::RefCell, os::unix::fs::symlink, path::Path};
 
-    use locket_core::{Blob, Command, Handled, Key, Request, publish};
-    use locket_log::Local;
+    use locket_core::{Author, Blob, Command, Handled, Key, Request, publish};
+    use locket_log::{Local, Store, storage};
     use serde_json::json;
 
     use super::*;
@@ -501,7 +550,8 @@ mod tests {
             r#"{ "log": { "hosts": ["server"], "storage": "", "mirrors": [] }, "hosts": {} }"#;
         let declared = serde_json::from_str(declared).unwrap();
         let nix = Nix::new().unwrap();
-        Locket { key: SecretKey::generate(), nix, declared, log: store.log(Author::Locket) }
+        let log = store.log(Author::Locket);
+        Locket { key: SecretKey::generate(), nix, declared, log, providers: Vec::new() }
     }
 
     fn apps(directory: &Path, settings: &str, secrets: &str) -> BTreeMap<AppName, nix::App> {

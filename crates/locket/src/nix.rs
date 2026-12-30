@@ -17,15 +17,13 @@ use tokio::{
     process::{Child, Command},
 };
 
-use crate::{process::output, providers::google_cloud::GoogleCloud, run::Ssh};
+use crate::{process::output, run::Ssh};
 
 /// The configuration, as `flake.nix` declares it.
 #[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
     pub(crate) log: Log,
     pub(crate) hosts: BTreeMap<HostName, Declared>,
-    pub(crate) google_cloud: Option<GoogleCloud>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +87,30 @@ pub(crate) struct App {
     pub(crate) outputs: String,
 }
 
+/// A provider as Nix describes it.
+#[derive(Deserialize)]
+pub(crate) struct Provider {
+    pub(crate) component: PathBuf,
+    /// What builds the component.
+    pub(crate) outputs: String,
+    /// The origins of its accounts by their names.
+    pub(crate) accounts: BTreeMap<String, String>,
+    pub(crate) makes: Makes,
+    pub(crate) resources: Value,
+}
+
+/// What a deployment needs of a provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Makes {
+    /// Hosts, before the log is opened.
+    Machines,
+    /// DNS records, before the hosts receive the configuration.
+    Records,
+    /// Nothing, so it runs last.
+    Others,
+}
+
 /// An argument in the configuration of an app.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -100,8 +122,11 @@ pub(crate) enum Setting {
     },
 }
 
-/// Decodes a file that describes a host or an app.
+/// Decodes a file that describes a host.
 const DESCRIPTION: &str = "file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text)";
+
+/// Decodes the files that describe the apps or the providers.
+const DESCRIPTIONS: &str = "builtins.mapAttrs (_: file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text))";
 
 /// The machine with the store in which a system is built: a host, or this one.
 pub(crate) type Builder = Option<HostName>;
@@ -141,8 +166,12 @@ impl Nix {
 
     /// Evaluates the descriptions of the apps.
     pub(crate) async fn apps(&self) -> Result<BTreeMap<AppName, App>> {
-        let apply = format!("builtins.mapAttrs (_: {DESCRIPTION})");
-        self.evaluate(&[".#apps", "--apply", &apply]).await
+        self.evaluate(&[".#apps", "--apply", DESCRIPTIONS]).await
+    }
+
+    /// Evaluates the descriptions of the providers.
+    pub(crate) async fn providers(&self) -> Result<BTreeMap<AppName, Provider>> {
+        self.evaluate(&[".#providers", "--apply", DESCRIPTIONS]).await
     }
 
     async fn evaluate<T: DeserializeOwned>(&self, arguments: &[&str]) -> Result<T> {

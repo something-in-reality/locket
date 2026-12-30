@@ -89,6 +89,10 @@ with subtest("a service whose secret comes during the start of the system starts
 
 with subtest("no DNS record changes while the address of a public host is unknown"):
     # A host learns its address from the relays of iroh, which the test does not have.
+    workstation.succeed(
+        f"mkdir ~/provided && ln -s {evaluated['example']}/* ~/provided",
+        f"ln -sfn {evaluated['changed']}/providers ~/provided && ln -sfn ~/provided ~/evaluated",
+    )
     workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
     error = workstation.fail("cd ~/locket/example && locket diff 2>&1")
     assert "the public host `server` has no address yet" in error, error
@@ -103,15 +107,18 @@ with subtest("a switch in place removes an app, and a session survives it"):
     changes = locket("diff")
     assert "~ server" in changes and "- comments" in changes, changes
     assert "  server       copy, boot, switch\n" in changes, changes
-    # Nobody has declared this DNS record.
-    deleted = "- example.org A 203.0.113.9\n"
-    assert deleted in changes, changes
+    # Nobody has declared this DNS record, which is there before the zone is declared.
+    old = "record/example.org A 203.0.113.9"
+    records = [f"! {old}  is not declared", "+ record/example.org MX mail.example.org"]
+    assert "\n".join(records) in changes, changes
     internet.fail("test -e /tmp/cloudflare")
-    printed = locket("deploy")
-    assert deleted + "+ example.org MX mail.example.org\n" in printed.partition("deployment 2\n")[0], printed
+    printed = locket(f"deploy --delete '{old}'")
+    records[0] = f"- {old}"
+    assert "\n".join(records) in printed.partition("deployment 2\n")[0], printed
     requests = [line.split()[:2] for line in internet.succeed("cat /tmp/cloudflare").splitlines()]
     phases = ["http_config_settings", "http_request_cache_settings"]
     assert requests == [
+        ["PATCH", "zones/1/settings/ssl"],
         ["DELETE", "zones/1/dns_records/old"],
         ["POST", "zones/1/dns_records"],
         *(["PUT", f"zones/1/rulesets/phases/{phase}/entrypoint"] for phase in phases),

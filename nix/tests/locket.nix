@@ -32,7 +32,7 @@ let
       cp -r --no-preserve=mode ${source} $out
       cd $out/example
       sed -i 's|x86_64-linux|${platform}|; s|gs://example-log|file:///var/lib/locket/log|; s|"base"|"base" "test"|' flake.nix
-      sed -i '/google-cloud = {/,/};/d' flake.nix
+      sed -i '/google-cloud = {/,/^      };/d; /cloudflare.zones/d; /github.repositories/d' flake.nix
       mkdir modules/test
       cp ${./locket/test.nix} modules/test/default.nix
       cp ${./machine.nix} modules/test/machine.nix
@@ -64,6 +64,7 @@ let
       edit = ''
         sed -i '/apps.comments = {/,/};/d; /public = true;/d' flake.nix
         sed -i '/addresses."mail/d; /{ name = "mail.example.org"; }/d' modules/mail/default.nix
+        sed -i 's/^      log = {/      cloudflare.zones."example.org" = { };\n&/' flake.nix
         printf token | locket secret seal cloudflare.secret
         rm users/alice/github.secret
       '';
@@ -137,6 +138,7 @@ let
   baseOf = name: versions.${name}.base or "example";
   descriptions = lib.mapAttrs (name: version: {
     inherit (outputs.${name}.legacyPackages.${platform}) apps;
+    providers = outputs.${name}.legacyPackages.${platform}.providers or { };
     hosts =
       outputs.${baseOf name}.legacyPackages.${platform}.hosts
       // lib.intersectAttrs (version.hosts or { }) outputs.${name}.legacyPackages.${platform}.hosts;
@@ -145,7 +147,11 @@ let
   # What `nix eval` prints for each version of the configuration, by attribute.
   evaluated = lib.mapAttrs (
     version:
-    { hosts, apps }:
+    {
+      hosts,
+      apps,
+      providers,
+    }:
     let
       described =
         file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { outputs = ""; };
@@ -157,6 +163,7 @@ let
         // {
           inherit (outputs.${version}) locket secrets;
           apps = lib.mapAttrs (_: described) apps;
+          providers = lib.mapAttrs (_: described) providers;
         }
       )
       // {
@@ -174,7 +181,7 @@ let
       storeContents =
         lib.attrVals names repositories
         ++ lib.attrVals names evaluated
-        ++ lib.concatMap ({ hosts, apps }: lib.attrValues hosts ++ lib.attrValues apps) (
+        ++ lib.concatMap (it: lib.concatMap lib.attrValues (lib.attrValues it)) (
           lib.attrVals names descriptions
         );
     };

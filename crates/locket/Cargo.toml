@@ -23,6 +23,7 @@ jiff.workspace = true
 locket-core.workspace = true
 locket-log.workspace = true
 locket-net.workspace = true
+locket-provider.workspace = true
 locket-runtime.workspace = true
 locket-web.workspace = true
 object_store.workspace = true
@@ -42,6 +43,9 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 http-body.workspace = true
+locket-cloudflare.workspace = true
+locket-github.workspace = true
+locket-google-cloud.workspace = true
 locket-switch.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

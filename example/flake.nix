@@ -26,8 +26,14 @@
         project = "example";
         zone = "us-central1-a";
         image = "projects/example/global/images/locket-0-7-0";
-        machines.server = "c4a-standard-1";
+        machines.server = {
+          type = "c4a-standard-1";
+          disk = 20;
+          snapshots = 7;
+        };
       };
+      cloudflare.zones."example.org".settings.min_tls_version = "1.2";
+      github.repositories."alice/notes".description = "Notes";
 
       hosts.server = {
         platform = "aarch64-linux";

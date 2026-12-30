@@ -44,6 +44,7 @@ let
     case "$*" in
       "eval --json .#locket"*) cat description ;;
       "eval --json .#apps"*) echo '${builtins.toJSON apps}' ;;
+      "eval --json .#providers"*) echo '{}' ;;
       "eval --json .#hosts."*)
         name=''${3#.#hosts.}
         drv=$(nix-instantiate host.nix --argstr name $name 2> /dev/null)

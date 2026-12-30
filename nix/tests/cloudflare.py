@@ -5,6 +5,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 # Nobody has declared this record.
 records = {"old": {"id": "old", "type": "A", "name": "example.org", "content": "203.0.113.9", "proxied": True, "ttl": 1}}
 rulesets = {}
+settings = {
+    "always_use_https": "off",
+    "automatic_https_rewrites": "on",
+    "min_tls_version": "1.0",
+    "ssl": "full",
+    "tls_1_3": "on",
+}
 
 
 class Cloudflare(BaseHTTPRequestHandler):
@@ -34,15 +41,24 @@ class Cloudflare(BaseHTTPRequestHandler):
                 self.answer(record)
             case "DELETE", "zones", "1", "dns_records", id:
                 self.answer(records.pop(id))
-            case "GET", "zones", "1", "rulesets", "phases", phase, "entrypoint":
-                self.answer(rulesets.get(phase), 200 if phase in rulesets else 404)
+            case "GET", "zones", "1", "settings", setting:
+                self.answer({"value": settings[setting]})
+            case "PATCH", "zones", "1", "settings", setting:
+                settings[setting] = json.loads(body)["value"]
+                self.answer({"value": settings[setting]})
+            case "GET", "zones", "1", "bot_management":
+                self.answer({"fight_mode": False})
+            case "GET", "zones", "1", "rulesets":
+                self.answer([{"id": it["id"], "kind": "zone", "phase": it["phase"]} for it in rulesets.values()])
+            case "GET", "zones", "1", "rulesets", phase:
+                self.answer(rulesets[phase])
             case "PUT", "zones", "1", "rulesets", "phases", phase, "entrypoint":
-                rulesets[phase] = json.loads(body)
+                rulesets[phase] = json.loads(body) | {"id": phase, "phase": phase}
                 self.answer(rulesets[phase])
             case _:
                 self.answer(None, 400)
 
-    do_GET = do_POST = do_PUT = do_DELETE = handle_request
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_request
 
 
 HTTPServer(("127.0.0.1", 8081), Cloudflare).serve_forever()

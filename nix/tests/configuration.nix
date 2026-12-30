@@ -192,6 +192,16 @@ let
         "/var/lib/hjem"
       ];
     };
+    # Only a machine of Google Cloud reads its credential from the metadata, if it has none.
+    testCredential = {
+      expr = lib.mapAttrs (
+        _: host: host.config.systemd.services.locket-credential.unitConfig.ConditionPathExists or null
+      ) hosts.nixosConfigurations;
+      expected = {
+        server = "!/boot/loader/credentials/locket-host.cred";
+        workstation = null;
+      };
+    };
     testTriggers = {
       expr = hosts.nixosConfigurations.server.config.systemd.services.stalwart.restartTriggers;
       expected = map builtins.toJSON [

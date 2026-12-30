@@ -1,144 +1,242 @@
-//! What a locket needs from vendors: machines and a storage in Google Cloud, and records at Cloudflare.
+//! Runs the providers, which make the resources of vendors the declared ones.
 //!
-//! The present resources are read each time, so nothing about them is stored.
+//! A provider is an app that runs in this process, on a log in memory. So the tokens are on no
+//! host, and the machine of the log can be made before there is a log. The present resources are
+//! read each time, and nothing about them is stored.
 
-mod cloudflare;
-pub(crate) mod google_cloud;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path, time::Duration};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
-use http::{Method, Request, StatusCode, header};
+use http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
-use locket_core::{Address, Declared, HostName, Log, Record, SecretKey, is_private};
-use locket_runtime::{Body, Outside};
+use jiff::Timestamp;
+use locket_core::{
+    Address, AppName, Argument, Batch, Command, Connected, Declared, Encrypted, Failed, HostName,
+    Log, Output, Record, SecretKey, Switched, is_private,
+};
+use locket_log::Local;
+use locket_provider::Provided;
+use locket_runtime::{App, Body, Outside};
+use object_store::gcp::GoogleCloudStorageBuilder;
 use serde_json::{Value, json};
+use tokio::{select, time::timeout};
 
-use crate::{deploy::Locket, host::web::Internet, key};
+use crate::{
+    diff,
+    host::web::Internet,
+    key,
+    nix::{self, Configuration, Makes},
+};
 
-/// Makes the storage of the log and the machines, or prints what would change.
-pub(crate) async fn machines(of: &Locket<impl Log>, shows: bool) -> Result<()> {
-    let Some(project) = &of.declared.google_cloud else { return Ok(()) };
-    let token = google_cloud::token(&secret("google-cloud.secret", &of.key)?).await?;
-    google_cloud::apply(&account(&token, shows)?, project, of).await
+/// The time after which a vendor that does not answer has failed.
+const PATIENCE: Duration = Duration::from_secs(300);
+
+/// A provider, and what it knows of the locket.
+pub(crate) struct Provider<O> {
+    pub(crate) makes: Makes,
+    name: AppName,
+    app: App<Local, Vendor<O>>,
+    log: Local,
+    known: locket_provider::Declared,
+    /// What it has printed.
+    pub(crate) lines: Vec<String>,
 }
 
-/// Returns the account at Cloudflare, if there is a token.
-pub(crate) fn cloudflare(key: &SecretKey, shows: bool) -> Result<Option<Account<Internet>>> {
-    let is_there = Path::new(cloudflare::SECRET).exists();
-    let token = is_there.then(|| secret(cloudflare::SECRET, key)).transpose()?;
-    token.map(|token| account(&token, shows)).transpose()
-}
-
-/// Makes the records of the apps and of `modules`, or prints what would change.
-///
-/// Without an account, it prints the records.
-pub(crate) async fn names(
-    account: Option<&Account<impl Outside>>,
-    log: &impl Log,
-    next: &Declared,
-    modules: &[Value],
-) -> Result<()> {
-    let keys = next.public.iter().map(|host| Address::key(host.to_string()));
-    let events = log.read(&keys.collect::<Vec<_>>(), None).await.events;
-    let address = |host: &HostName| {
-        events.iter().find(|event| event.key.id() == host.to_string())?.decode::<Address>().ok()?
-    };
-    let hosts: Vec<_> = next.public.iter().filter_map(address).collect();
-    let records = records(next, modules, &hosts);
-    let Some(account) = account else {
-        records.iter().map(line).for_each(|line| println!("  {line}"));
-        return Ok(());
-    };
-    // Without it, the records of the host would be deleted.
-    if let Some(host) = next.public.iter().find(|host| address(host).is_none()) {
-        bail!("the public host `{host}` has no address yet: run `locket deploy` again");
+impl<O: Outside> Provider<O> {
+    /// Loads a provider, whose token is in the file `<name>.secret`.
+    pub(crate) async fn load(
+        name: AppName,
+        declared: nix::Provider,
+        deletes: Vec<String>,
+        token: &str,
+        outside: Vendor<O>,
+    ) -> Result<Self> {
+        let key = SecretKey::generate();
+        let account = |origin| {
+            let token = [(diff::this(), Encrypted::new(token.as_bytes(), &key))].into();
+            anyhow::Ok(Argument::Account { origin, token })
+        };
+        let arguments = declared.accounts.into_iter().map(|(name, it)| Ok((name, account(it)?)));
+        let arguments = arguments.collect::<Result<_>>()?;
+        let component = fs::read(&declared.component)?;
+        let loaded = diff::load(&name, &component, arguments, Vec::new(), key, outside);
+        let (log, app) = Box::pin(loaded).await?;
+        let resources = declared.resources.to_string();
+        let known = locket_provider::Declared { resources, deletes, hosts: None, records: None };
+        Ok(Self { makes: declared.makes, name, app, log, known, lines: Vec::new() })
     }
-    cloudflare::apply(account, &records).await
+
+    /// Makes the resources the declared ones, as far as what is known permits, after `know` has
+    /// added to it. Prints each change.
+    pub(crate) async fn run(
+        &mut self,
+        know: impl FnOnce(&mut locket_provider::Declared),
+    ) -> Result<()> {
+        know(&mut self.known);
+        let Self { name, log, app, known, lines, .. } = self;
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        batch.publish(&name, Some(known));
+        let mut after = log.append(batch).await?;
+        let follow = async {
+            loop {
+                let states = [Provided::key(&name), Failed::key(&name)];
+                let page = timeout(PATIENCE, log.read(&states, Some(after))).await;
+                let page = page.map_err(|_| anyhow!("the vendor does not answer"))?;
+                after = page.position;
+                for event in page.events {
+                    if let Ok(Some(Failed { reason })) = event.decode() {
+                        bail!(reason);
+                    }
+                    let Ok(Some(provided)) = event.decode::<Provided>() else { continue };
+                    for line in provided.lines.into_iter().skip(lines.len()) {
+                        println!("{line}");
+                        lines.push(line);
+                    }
+                    if let Some(reason) = provided.error {
+                        bail!(reason);
+                    } else if provided.has_ended {
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        let result = select! {
+            result = follow => result,
+            () = app.run() => Err(anyhow!("it has ended")),
+        };
+        result.with_context(|| format!("the provider `{name}`"))
+    }
 }
 
-fn secret(file: &str, key: &SecretKey) -> Result<String> {
-    Ok(String::from_utf8(key::unseal(Path::new(file), file, key)?)?.trim().to_owned())
-}
-
-/// An account at a vendor.
-pub(crate) struct Account<O> {
-    /// The network. A test answers from memory.
+/// The network of a provider.
+pub(crate) struct Vendor<O> {
     outside: O,
-    authorization: String,
-    /// Whether changes are printed and not made.
+    /// Whether a request that changes something is printed and not sent.
     shows: bool,
+    /// The credentials of the hosts by the texts that a request has in place of them.
+    credentials: BTreeMap<String, String>,
 }
 
-fn account(token: &str, shows: bool) -> Result<Account<Internet>> {
-    Ok(Account { outside: Internet::new()?, authorization: format!("Bearer {token}"), shows })
-}
-
-impl<O: Outside> Account<O> {
-    /// Returns a resource, or null if it does not exist.
-    async fn get(&self, url: &str) -> Result<Value> {
-        self.call(Method::GET, url, &Value::Null).await
+impl<O: Outside> Outside for Vendor<O> {
+    async fn send(&self, request: Request<Body>) -> io::Result<Response<Body>> {
+        let (mut head, body) = request.into_parts();
+        let mut body = String::from_utf8_lossy(&body.collect().await?.to_bytes()).into_owned();
+        let full = |body| Body::new(Full::new(Bytes::from(body)).map_err(|never| match never {}));
+        // r[provider.diff]
+        if self.shows && head.method != Method::GET {
+            return Ok(Response::new(full(body)));
+        }
+        // r[provider.secret]
+        let has_credential = self.credentials.keys().any(|name| body.contains(name));
+        for (name, credential) in &self.credentials {
+            body = body.replace(name, credential);
+        }
+        head.headers.insert(header::CONTENT_LENGTH, body.len().into());
+        let host = head.uri.host().unwrap_or_default().to_owned();
+        let response = self.outside.send(Request::from_parts(head, full(body))).await;
+        // An error can quote the request.
+        let response = response.map(|it| {
+            let is_hidden = has_credential && !it.status().is_success();
+            let hidden = || full("it is not shown, since the request had a credential".to_owned());
+            if is_hidden { it.map(|_| hidden()) } else { it }
+        });
+        let problem = match &response {
+            Ok(it) if is_limited(it.status(), it.headers()) => "it limits the rate".to_owned(),
+            Ok(it) if it.status().is_server_error() => it.status().to_string(),
+            Ok(_) => return response,
+            Err(error) => error.to_string(),
+        };
+        eprintln!("asking `{host}` again: {problem}");
+        Err(io::Error::other(problem))
     }
 
-    /// Sends a request with JSON, or without a body if it is null, and returns the answer when what it asks for is done.
-    async fn call(&self, method: Method, url: &str, body: &Value) -> Result<Value> {
-        let request = Request::builder().method(&method).uri(url);
-        let request = request.header(header::AUTHORIZATION, &self.authorization);
-        let request = request.header(header::CONTENT_TYPE, "application/json");
-        let body = if body.is_null() { String::new() } else { body.to_string() };
-        let body = Full::new(Bytes::from(body)).map_err(|never| match never {});
-        let response = self.outside.send(request.body(Body::new(body))?).await?;
-        let (head, body) = response.into_parts();
-        let (status, body) = (head.status, body.collect().await?.to_bytes());
-        if status == StatusCode::NOT_FOUND && method == Method::GET {
-            return Ok(Value::Null);
-        }
-        let mut answer = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        ensure!(status.is_success() && answer["error"].is_null(), "{url}: {status}: {answer}");
-        if answer["kind"] == "compute#operation" && answer["status"] != "DONE" {
-            let url = format!("{}/wait", answer["selfLink"].as_str().unwrap_or_default());
-            return Box::pin(self.call(Method::POST, &url, &Value::Null)).await;
-        }
-        // Cloudflare puts a resource into an envelope.
-        Ok(answer.get_mut("result").map(Value::take).unwrap_or(answer))
+    fn run(&self, command: Command) -> impl Future<Output = Output> + Send {
+        self.outside.run(command)
     }
 
-    // r[provider.diff]
-    /// Prints a change, and makes it.
-    async fn change(&self, line: &str, method: Method, url: &str, body: &Value) -> Result<()> {
-        println!("{line}");
-        if self.shows { Ok(()) } else { self.call(method, url, body).await.map(drop) }
+    fn now(&self) -> Timestamp {
+        self.outside.now()
     }
 
-    /// Returns the resource `id` of a `collection`, and makes it if there is none.
-    async fn make(&self, collection: &str, id: &str, body: &Value) -> Result<Value> {
-        let url = format!("{}/{id}", collection.split('?').next().unwrap_or_default());
-        if self.get(&url).await?.is_null() {
-            let kind = url.rsplit('/').nth(1).unwrap_or_default();
-            self.change(&format!("+ {kind} {id}"), Method::POST, collection, body).await?;
-        }
-        self.get(&url).await
+    fn seed(&self) -> [u8; 32] {
+        self.outside.seed()
     }
 }
 
-/// Returns whether `present` has the fields of `desired`. The order of a list does not matter.
-fn contains(present: &Value, desired: &Value) -> bool {
-    match (present, desired) {
-        (_, Value::Object(all)) => all.iter().all(|(name, it)| contains(&present[name], it)),
-        (Value::Array(now), Value::Array(all)) => {
-            now.len() == all.len() && all.iter().all(|it| now.iter().any(|now| contains(now, it)))
-        }
-        _ => present == desired,
-    }
+/// Returns whether a vendor asks for a later repetition. GitHub does so with the
+/// [status 403](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
+fn is_limited(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || status == StatusCode::FORBIDDEN && headers.contains_key(header::RETRY_AFTER)
 }
 
-/// Returns the records of the public addresses, which are `proxied`, and those of `modules`.
+/// Loads the providers of the configuration, which only print the changes if `shows` is set.
+pub(crate) async fn load(
+    all: BTreeMap<AppName, nix::Provider>,
+    of: &Configuration,
+    key: &SecretKey,
+    shows: bool,
+    deletes: &[String],
+) -> Result<Vec<Provider<Internet>>> {
+    let mut providers = Vec::new();
+    for (name, declared) in all {
+        let file = format!("{name}.secret");
+        let secret = String::from_utf8(key::unseal(Path::new(&file), &file, key)?)?;
+        // Another provider does not make a machine, and could send a credential to its vendor.
+        let makes_machines = declared.makes == Makes::Machines;
+        let credentials = if makes_machines { credentials(of, key)? } else { BTreeMap::new() };
+        let vendor = Vendor { outside: Internet::new()?, shows, credentials };
+        let token = token(secret).await?;
+        providers.push(Provider::load(name, declared, deletes.to_vec(), &token, vendor).await?);
+    }
+    Ok(providers)
+}
+
+/// Returns the token that a secret is, or one for an hour if it is the key of a service account of
+/// Google Cloud.
+async fn token(secret: String) -> Result<String> {
+    if !secret.starts_with('{') {
+        return Ok(secret.trim().to_owned());
+    }
+    let of = GoogleCloudStorageBuilder::new().with_bucket_name("any");
+    let of = of.with_service_account_key(secret).build()?;
+    Ok(of.credentials().get_credential().await?.bearer.clone())
+}
+
+/// Returns the credential of each host as a JSON text, by the JSON text in place of it.
+fn credentials(of: &Configuration, key: &SecretKey) -> Result<BTreeMap<String, String>> {
+    let credential = |host: &HostName| {
+        let credential = json!(key::credential(host.clone(), of, key)?);
+        Ok((json!(format!("locket:credential/{host}")).to_string(), credential.to_string()))
+    };
+    of.hosts.keys().map(credential).collect()
+}
+
+/// Returns the hosts that have ever been connected.
+pub(crate) async fn hosts(log: &impl Log) -> Vec<String> {
+    let page = log.read(&[Connected::key(""), Switched::key("")], None).await;
+    page.events.iter().map(|event| event.key.id()).collect()
+}
+
+/// Returns the records of the public addresses, which are `proxied`, and those of `modules`, and the
+/// public hosts whose addresses are not known.
 ///
-/// One of a module without a type has the addresses of the public hosts, and its name is not proxied.
-fn records(declared: &Declared, modules: &[Value], hosts: &[Address]) -> Vec<Value> {
+/// A record of a module without a type has the addresses of the public hosts, and is not proxied.
+pub(crate) async fn records(
+    log: &impl Log,
+    declared: &Declared,
+    modules: &[Value],
+) -> (Vec<Value>, Vec<HostName>) {
+    let keys = declared.public.iter().map(|host| Address::key(host.to_string()));
+    let events = log.read(&keys.collect::<Vec<_>>(), None).await.events;
+    let mut unknown: Vec<_> = declared.public.iter().cloned().collect();
+    unknown.retain(|host| events.iter().all(|event| event.key.id() != host.to_string()));
+    let hosts: Vec<_> = events.iter().filter_map(|event| event.decode::<Address>().ok()?).collect();
+
     let names = declared.routes.keys().filter_map(|address| address.split('/').next());
     let names = names.filter(|name| !is_private(name)).map(|name| (name, true));
     let (mut records, others): (Vec<_>, Vec<_>) =
@@ -150,11 +248,11 @@ fn records(declared: &Declared, modules: &[Value], hosts: &[Address]) -> Vec<Val
             json!({ "name": name, "type": ty, "content": address, "proxied": proxied })
         }));
     }
-    records
+    (records, unknown)
 }
 
 /// Returns a record as a line of text.
-fn line(record: &Value) -> String {
+pub(crate) fn line(record: &Value) -> String {
     let field = |name| record[name].as_str().unwrap_or_default();
     format!("{} {} {}", field("name"), field("type"), field("content"))
 }

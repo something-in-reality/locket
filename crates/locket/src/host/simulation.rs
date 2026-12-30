@@ -763,30 +763,29 @@ struct Deployment {
     app: Option<Event>,
 }
 
+/// Builds a component of the workspace whose manifest is at `manifest`.
+pub(crate) fn build(manifest: &str, selected: [&str; 2], file: &str) -> PathBuf {
+    let target = env::current_exe().expect("a test has a path").with_file_name("components");
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "--release", "--locked", "--target", "wasm32-wasip3"])
+        .args(selected)
+        .arg("--manifest-path")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(manifest))
+        .arg("--target-dir")
+        .arg(&target)
+        .status();
+    assert!(status.expect("cargo can be started").success(), "{file} can't be built");
+    target.join("wasm32-wasip3/release").join(file)
+}
+
 /// The components `switch` and `broken`.
 pub(crate) static COMPONENTS: LazyLock<[Vec<u8>; 2]> = LazyLock::new(|| {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = env::current_exe().expect("a test has a path").with_file_name("components");
-    let build = |manifest: &str, selected: [&str; 2], file: &str| {
-        let status = Command::new(env!("CARGO"))
-            .args(["build", "--release", "--locked", "--target", "wasm32-wasip3"])
-            .args(selected)
-            .arg("--manifest-path")
-            .arg(root.join(manifest))
-            .arg("--target-dir")
-            .arg(&target)
-            .status();
-        assert!(status.expect("cargo can be started").success(), "{file} can't be built");
-        fs::read(target.join("wasm32-wasip3/release").join(file)).expect("it has been built")
-    };
+    let apps = "crates/runtime/tests/apps/Cargo.toml";
     [
         build("Cargo.toml", ["--package", "locket-switch"], "locket_switch.wasm"),
-        build(
-            "crates/runtime/tests/apps/Cargo.toml",
-            ["--example", "broken"],
-            "examples/broken.wasm",
-        ),
+        build(apps, ["--example", "broken"], "examples/broken.wasm"),
     ]
+    .map(|path| fs::read(path).expect("it has been built"))
 });
 
 pub(super) fn host() -> HostName {

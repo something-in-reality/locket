@@ -30,7 +30,7 @@ let
     case "$*" in
       "eval --json .#locket"*) echo '${builtins.toJSON description}' ;;
       "eval --json .#hosts."*) echo '${builtins.toJSON host}' ;;
-      "eval --json .#apps"*) echo '{}' ;;
+      "eval --json .#apps"* | "eval --json .#providers"*) echo '{}' ;;
       # Without arguments, it would build the default package.
       "build --no-link "*) ;;
       *) echo "error: nix $*" >&2; exit 1 ;;

@@ -50,6 +50,7 @@ let
     pkgs.linkFarm "evaluated" (
       lib.mapAttrs (name: value: pkgs.writeText name (builtins.toJSON value)) {
         inherit locket;
+        providers = { };
         apps = lib.mapAttrs (_: described) apps;
         "hosts.workstation" = described hosts.workstation;
         # The test does not switch it.

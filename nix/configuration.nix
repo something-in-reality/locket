@@ -23,6 +23,7 @@ let
     (lib.evalModules {
       modules = [
         ./options.nix
+        ./providers.nix
         module
       ];
     })
@@ -146,21 +147,39 @@ let
     outputs = outputsOf systems.${name}.config.system.build.toplevel;
   };
 
+  built = component: {
+    inherit component;
+    outputs = outputsOf component;
+  };
+  # The component of the flake input `name`.
+  componentOf =
+    platform: owner: name:
+    let
+      source = inputs.${name} or (throw "${owner}: the flake has no input `${name}`: add it");
+    in
+    built (
+      source.packages.${platform}.default
+        or (throw "${owner}: its flake has no component: set `packages.${platform}.default`")
+    );
+
   appOf =
     platform: name: app:
-    let
-      source = inputs.${name} or (throw "app `${name}`: the flake has no input `${name}`: add it");
-      component =
-        source.packages.${platform}.default
-          or (throw "app `${name}`: its flake has no component: set `packages.${platform}.default`");
-    in
-    {
+    componentOf platform "app `${name}`" name
+    // {
       inherit (app) hosts;
-      inherit component;
-      outputs = outputsOf component;
       settings = removeAttrs app [ "hosts" ];
       secrets = secretsIn "apps/${name}";
     };
+
+  providerOf =
+    platform: name: provider:
+    provider
+    // (
+      if self.packages.${platform} ? ${name} then
+        built self.packages.${platform}.${name}
+      else
+        componentOf platform "provider `${name}`" name
+    );
 in
 {
   locket = config;
@@ -174,13 +193,12 @@ in
     in
     {
       hosts = json (lib.mapAttrs hostOf config.hosts);
+      providers = json (lib.mapAttrs (providerOf platform) config.providers);
       apps = json (
         lib.attrsets.unionOfDisjoint (lib.mapAttrs (appOf platform) config.apps) {
           # r[switch.newest]
-          switch = {
+          switch = built self.packages.${platform}.switch // {
             hosts = lib.attrNames config.hosts;
-            component = self.packages.${platform}.switch;
-            outputs = outputsOf self.packages.${platform}.switch;
             settings = { };
             secrets = { };
           };

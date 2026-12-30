@@ -6,14 +6,16 @@ use std::{
     io,
 };
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use http::{Request, Response};
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use locket_core::{
-    App, AppendError, Batch, Command, Digest, Entry, Event, Failed, HostName, Log, Machine, Output,
-    Record, Running, Saved, Step, StepKind, System,
+    App, AppName, AppendError, Argument, Author, Batch, Command, Configuration, Declared, Digest,
+    Encoded, Entry, Event, Failed, HostName, Log, Machine, Output, Record, Running, Saved,
+    SecretKey, Signed, Step, StepKind, System,
 };
-use locket_runtime::{Body, Outside, World};
+use locket_log::{Local, Store, storage};
+use locket_runtime::{Body, Outside, Runtime, World, begin};
 
 use crate::{host::PARTS, nix::short};
 
@@ -87,6 +89,40 @@ pub(crate) fn unsaved(ids: &[String], saved: &[Event], now: Timestamp) -> Vec<St
             .then(|| format!("! {id:<12} last saved {text}"))
     };
     ids.iter().filter_map(line).collect()
+}
+
+/// Returns the name of this process as a host.
+pub(crate) fn this() -> HostName {
+    "locket".parse().expect("this is a valid name")
+}
+
+/// Loads an app in this process, on a log in memory that contains `events`.
+///
+/// `key` decrypts the tokens of its accounts.
+pub(crate) async fn load<O: Outside>(
+    name: &AppName,
+    component: &[u8],
+    arguments: BTreeMap<String, Argument>,
+    events: Vec<Event>,
+    key: SecretKey,
+    outside: O,
+) -> Result<(Local, locket_runtime::App<Local, O>)> {
+    let store = Store::open(storage("memory:///", None)?).await?;
+    let log = store.log(Author::Host(this()));
+    let world = World::of(component).map_err(|error| anyhow!("`{name}`: {error}"))?;
+    let app = App { hosts: [this()].into(), component: log.store(component).await?, arguments };
+    let mut batch = Batch::after(log.read(&[], None).await.position);
+    batch.events.extend(events.into_iter().map(|event| (event.key, event.value)));
+    let apps = [(name.clone(), app.clone())].into();
+    begin(&log, &mut batch, &apps, &[(app.component, world)].into()).await;
+    let declared = Encoded::new(&Declared { apps, ..Declared::default() });
+    let next = Configuration { number: 1, hosts: BTreeMap::new(), declared, commit: String::new() };
+    batch.publish("", Some(&Signed::new(&next, &key)));
+    store.log(Author::Locket).append(batch).await?;
+    let next = log.read(&[Signed::<Configuration>::key("")], None).await.events;
+    let runtime = Runtime::new(this(), key, log.clone(), outside);
+    let app = runtime.load(name.clone(), &app, &next[0]).await;
+    Ok((log, app.map_err(|error| anyhow!("`{name}`: {error:#}"))?))
 }
 
 /// Returns the steps of a host to a system that it does not have, if each one succeeds.

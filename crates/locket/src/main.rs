@@ -36,7 +36,11 @@ enum Command {
     /// Build the configuration in this directory, and deploy it
     ///
     /// Prints the outcome of each host. The deployment continues if this command is interrupted.
-    Deploy,
+    Deploy {
+        /// Delete RESOURCE, such as `repository/alice/notes`, which holds data and is not declared
+        #[arg(long = "delete", value_name = "RESOURCE")]
+        deletes: Vec<String>,
+    },
     /// Print what a deployment would change
     Diff,
     /// Update the inputs of the flake, or one of them, such as an app
@@ -121,8 +125,10 @@ async fn main() -> ExitCode {
 async fn execute(command: Command) -> Result<ExitCode> {
     match command {
         Command::New { name } => new::locket(&name).await?,
-        Command::Deploy => return deploy::open(Some(false)).await?.deploy().await,
-        Command::Diff => deploy::open(Some(true)).await?.diff().await?,
+        Command::Deploy { deletes } => {
+            return deploy::apply(false, &deletes).await?.deploy(&deletes).await;
+        }
+        Command::Diff => Box::pin(deploy::apply(true, &[]).await?.diff()).await?,
         Command::Update { input } => nix::Nix::new()?.update(input.as_deref()).await?,
         Command::Log { key } => events::print(key).await?,
         Command::Run { host, command } => return run::run(&host, &command).await,
