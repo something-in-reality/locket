@@ -20,8 +20,12 @@ def locket(arguments):
 
 
 def wait_for(line):
-    """Waits until a line of `locket log` matches."""
-    workstation.wait_until_succeeds(f"cd ~/locket/example && locket log | grep '{line}'", timeout=long)
+    """Waits until a line of `locket log` matches. If none does, prints the last ones."""
+    try:
+        workstation.wait_until_succeeds(f"cd ~/locket/example && locket log | grep '{line}'", timeout=long)
+    except Exception:
+        print(workstation.execute("cd ~/locket/example && timeout 60 locket log | tail -n 40")[1])
+        raise
 
 
 def outcomes(host, number):

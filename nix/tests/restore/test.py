@@ -44,7 +44,12 @@ def deploy(version):
 
 
 def wait_for(event):
-    server.wait_until_succeeds(f"{locket('log')} | grep '{event}'", timeout=long)
+    """Waits until a line of `locket log` matches. If none does, prints the last ones."""
+    try:
+        server.wait_until_succeeds(f"{locket('log')} | grep '{event}'", timeout=long)
+    except Exception:
+        print(server.execute(f"timeout 60 sh -c '{locket('log')}' | tail -n 40")[1])
+        raise
 
 
 def found(state):
