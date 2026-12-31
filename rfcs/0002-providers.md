@@ -163,7 +163,9 @@ The text `locket:credential/<host>` in the body of a request is replaced by the 
 
 A provider makes one request at a time, in the order in which the resources depend on each other, as GitHub [advises](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api). It asks for a single resource only if the list lacks something that is declared or needed. A change at Compute Engine returns an operation, for whose end the provider waits.
 
-The runtime repeats a request after an error of the network, a status 5xx, 408, 425 or 429, and a status 403 with `Retry-After`, which GitHub returns for its [secondary limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). It waits for 1 second, and then for twice as long each time, up to 100 seconds. `locket` prints each repetition, and ends after 5 minutes without an answer. Every other status is an error. It ends the provider, and what has been changed remains. The next deployment reads the present resources and makes the rest. If the answer to a change was lost, the repeated request can fail since the resource exists, and the next deployment succeeds.
+The runtime repeats a request after an error of the network, a status 5xx, 408, 425 or 429, and a status 403 with `Retry-After`, which GitHub returns for its [secondary limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). It waits for 1 second, and then for twice as long each time, up to 100 seconds. `locket` prints each repetition, and ends after 5 minutes without progress. Every other status is an error. It ends the provider, and what has been changed remains. The next deployment reads the present resources and makes the rest. If the answer to a change was lost, the repeated request can fail since the resource exists, and the next deployment succeeds.
+
+> `r[provider.unreachable]` A provider whose vendor has not answered any request MUST end with an error after 1 minute.
 
 ### Order
 

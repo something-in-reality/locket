@@ -6,7 +6,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     path::PathBuf,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use anyhow::{Result, anyhow};
@@ -23,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::{runtime::Builder, time::Instant};
 
 use self::vendors::{Server, TOKEN};
-use super::{PATIENCE, Provider, Vendor, hosts, line, records};
+use super::{PATIENCE, Provider, UNREACHABLE, Vendor, hosts, line, records};
 use crate::{
     host::simulation::build,
     nix::{self, Makes},
@@ -239,7 +240,7 @@ impl Run {
 fn vendor(server: &Server, shows: bool) -> Vendor<Server> {
     let credential = json!(CREDENTIAL).to_string();
     let credentials = [(json!("locket:credential/server").to_string(), credential)].into();
-    Vendor { outside: server.clone(), shows, credentials }
+    Vendor { outside: server.clone(), shows, credentials, has_answered: Arc::default() }
 }
 
 /// Returns the zone `example.org` with these records and an option of each kind.
@@ -686,7 +687,19 @@ async fn the_lines_before_an_error_are_printed() {
     let (lines, result) = run.run(&server, true).await;
     assert_eq!(result.unwrap_err().root_cause().to_string(), "the vendor does not answer");
     assert_eq!(lines.last().unwrap(), "+ address/server");
-    assert!(start.elapsed() < 2 * PATIENCE);
+    assert!((PATIENCE..2 * PATIENCE).contains(&start.elapsed()));
+}
+
+// r[provider.unreachable]
+#[tokio::test(start_paused = true)]
+async fn a_vendor_that_never_answers_ends_its_provider_sooner() {
+    let run = Run::new("github", json!({ "repositories": { "alice/notes": {} } }));
+    let server = Server::default();
+    server.silence("");
+    let start = Instant::now();
+    let (_, result) = run.run(&server, false).await;
+    assert_eq!(result.unwrap_err().root_cause().to_string(), "the vendor does not answer");
+    assert!(start.elapsed() < UNREACHABLE + Duration::from_secs(1));
 }
 
 // r[provider.address]

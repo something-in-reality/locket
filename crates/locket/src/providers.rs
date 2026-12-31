@@ -7,7 +7,18 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, fs, io, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    future::pending,
+    io,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
@@ -24,7 +35,10 @@ use locket_provider::Provided;
 use locket_runtime::{App, Body, Outside, Runtime, World, begin};
 use object_store::gcp::GoogleCloudStorageBuilder;
 use serde_json::{Value, json};
-use tokio::{select, time::timeout};
+use tokio::{
+    select,
+    time::{sleep, timeout},
+};
 
 use crate::{
     host::web::Internet,
@@ -35,6 +49,9 @@ use crate::{
 /// The time after which a vendor that does not answer has failed.
 const PATIENCE: Duration = Duration::from_secs(300);
 
+/// The same for one that has never answered.
+const UNREACHABLE: Duration = Duration::from_secs(60);
+
 /// A provider, and what it knows of the locket.
 pub(crate) struct Provider<O> {
     pub(crate) makes: Makes,
@@ -42,6 +59,7 @@ pub(crate) struct Provider<O> {
     app: App<Local, Vendor<O>>,
     log: Local,
     known: locket_provider::Declared,
+    has_answered: Arc<AtomicBool>,
     /// What it has printed.
     pub(crate) lines: Vec<String>,
     /// Why it has failed in [`start`](Self::start), and the number of lines that it had printed before.
@@ -65,11 +83,13 @@ impl<O: Outside> Provider<O> {
         let arguments = declared.accounts.into_iter().map(|(name, it)| Ok((name, account(it)?)));
         let arguments = arguments.collect::<Result<_>>()?;
         let component = fs::read(&declared.component)?;
+        let has_answered = Arc::clone(&outside.has_answered);
         let loaded = load_app(&name, &component, arguments, key, outside);
         let (log, app) = Box::pin(loaded).await?;
         let resources = declared.resources.to_string();
         let known = locket_provider::Declared { resources, deletes, hosts: None, records: None };
-        Ok(Self { makes: declared.makes, name, app, log, known, lines: Vec::new(), error: None })
+        let (makes, lines) = (declared.makes, Vec::new());
+        Ok(Self { makes, name, app, log, known, has_answered, lines, error: None })
     }
 
     /// Makes the resources the declared ones, as far as what is known permits, after `know` has
@@ -99,7 +119,7 @@ impl<O: Outside> Provider<O> {
     /// Follows the provider until it has ended or waits. If it does not print, it leaves an error that
     /// the provider returns to [`run`](Self::run), which has the same answers.
     async fn follow(&mut self, prints: bool) -> Result<()> {
-        let Self { name, log, app, known, lines, .. } = self;
+        let Self { name, log, app, known, has_answered, lines, .. } = self;
         let mut batch = Batch::after(log.read(&[], None).await.position);
         batch.publish(&name, Some(known));
         let mut after = log.append(batch).await?;
@@ -128,8 +148,16 @@ impl<O: Outside> Provider<O> {
                 }
             }
         };
+        // r[provider.unreachable]
+        let unreachable = async {
+            sleep(UNREACHABLE).await;
+            if has_answered.load(Relaxed) {
+                pending::<()>().await;
+            }
+        };
         let result = select! {
             result = follow => result,
+            () = unreachable => Err(anyhow!("the vendor does not answer")),
             () = app.run() => Err(anyhow!("it has ended")),
         };
         result.with_context(|| format!("the provider `{name}`"))
@@ -177,6 +205,8 @@ pub(crate) struct Vendor<O> {
     shows: bool,
     /// The credentials of the hosts by the texts that a request has in place of them.
     credentials: BTreeMap<String, String>,
+    /// Whether a request has had an answer, also one that limits the rate.
+    has_answered: Arc<AtomicBool>,
 }
 
 impl<O: Outside> Outside for Vendor<O> {
@@ -203,10 +233,15 @@ impl<O: Outside> Outside for Vendor<O> {
             if is_hidden { it.map(|_| hidden()) } else { it }
         });
         let problem = match &response {
-            Ok(it) if is_limited(it.status(), it.headers()) => "it limits the rate".to_owned(),
             Ok(it) if it.status().is_server_error() => it.status().to_string(),
-            Ok(_) => return response,
             Err(error) => error.to_string(),
+            Ok(it) => {
+                self.has_answered.store(true, Relaxed);
+                if !is_limited(it.status(), it.headers()) {
+                    return response;
+                }
+                "it limits the rate".to_owned()
+            }
         };
         eprintln!("asking `{host}` again: {problem}");
         Err(io::Error::other(problem))
@@ -247,7 +282,8 @@ pub(crate) async fn load(
         // Another provider does not make a machine, and could send a credential to its vendor.
         let makes_machines = declared.makes == Makes::Machines;
         let credentials = if makes_machines { credentials(of, key)? } else { BTreeMap::new() };
-        let vendor = Vendor { outside: Internet::new()?, shows, credentials };
+        let (outside, has_answered) = (Internet::new()?, Arc::default());
+        let vendor = Vendor { outside, shows, credentials, has_answered };
         let token = token(secret).await?;
         providers.push(Provider::load(name, declared, deletes.to_vec(), &token, vendor).await?);
     }
