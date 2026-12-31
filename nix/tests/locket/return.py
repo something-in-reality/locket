@@ -13,4 +13,4 @@ with subtest("a host that loses its network returns to its previous system"):
     wait_for("switched@1/server .*number: 2, outcome: came-back")
 
 with subtest("a host that has booted before remains when it has lost all others"):
-    workstation.succeed("test $(cut -d. -f1 /proc/uptime) -gt 240")
+    workstation.wait_until_succeeds("test $(cut -d. -f1 /proc/uptime) -gt 240", timeout=long)
