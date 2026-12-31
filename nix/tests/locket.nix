@@ -16,7 +16,7 @@ let
   platform = pkgs.stdenv.hostPlatform.system;
 
   # The last release. It is no input of the flake, which a user of Locket would have in `flake.lock`.
-  release = builtins.getFlake "github:something-in-reality/locket/0a4716d53954b952d58d49f8ea4e180fdfc0c814"; # v0.9.0
+  release = builtins.getFlake "github:something-in-reality/locket/db7b1d65186735f8b7ec1ffaa422295a84e500c9"; # v0.10.0
 
   # They are the same for each release.
   inherit (import ./image.nix { inherit self pkgs; }) certificates;
@@ -83,11 +83,6 @@ let
       base = "released";
       source = release;
       locket = release;
-      modules = [ ./locket/released.nix ];
-      edit = ''
-        cp ${./locket/released.nix} modules/released.nix
-        sed -i 's|"test"|"test" "released"|' flake.nix
-      '';
     };
     # The same configuration with this revision.
     upgrade = {
@@ -140,44 +135,23 @@ let
     }
   ) versions;
   baseOf = name: versions.${name}.base or "example";
-  # The outputs of each version. A program evaluates those of its own release.
+  # The outputs of each version.
   evaluated = lib.mapAttrs (
     name: version:
     let
       it = outputs.${name};
-      described = {
-        providers = { };
-      }
-      // it.legacyPackages.${platform}
-      // {
+      described = it.legacyPackages.${platform} // {
         hosts =
           outputs.${baseOf name}.legacyPackages.${platform}.hosts
           // lib.intersectAttrs (version.hosts or { }) it.legacyPackages.${platform}.hosts;
       };
-      # The last release describes each host and each app by a file.
-      read = lib.mapAttrs (
-        _: file: builtins.fromJSON (builtins.unsafeDiscardStringContext file.text) // { outputs = ""; }
-      );
     in
-    if version ? locket then
-      pkgs.writeTextDir "outputs.json" (
-        builtins.toJSON {
-          inherit (it) locket;
-          secrets = it.secrets or { };
-          hosts = read described.hosts;
-          apps = read described.apps;
-          providers = read described.providers;
-          # These files refer to what is built, but what is read from them does not.
-          files = map lib.attrValues (lib.attrValues described);
-        }
-      )
-    else
-      import ./evaluated.nix {
-        inherit pkgs;
-        outputs = it // {
-          legacyPackages.${platform} = described;
-        };
-      }
+    import ./evaluated.nix {
+      inherit pkgs;
+      outputs = it // {
+        legacyPackages.${platform} = described;
+      };
+    }
   ) versions;
 
   # A disk with what the user of the workstation has: the versions of the configuration, and what is built from them.
@@ -216,7 +190,6 @@ let
       first = lib.head used;
       image = import ./image.nix {
         self = versions.${first}.locket or self;
-        modules = versions.${first}.modules or [ ];
         inherit pkgs;
       };
       cached = [

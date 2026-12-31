@@ -6,18 +6,17 @@ def comments():
     return re.findall(".* comment@1/.*", locket("log"))
 
 
-def systems(version):
-    """Returns the path of the system of each host in a version."""
-    outputs = json.load(open(f"{evaluated[version]}/outputs.json"))
-    # Those of the last release have no platform.
-    [described] = outputs.get("legacyPackages", {"": outputs}).values()
-    return {name: described["hosts"][name]["path"] for name in hosts}
+def outputs(version):
+    """Returns the outputs of the flake of a version."""
+    return json.load(open(f"{evaluated[version]}/outputs.json"))
 
 
 def wait_for_systems(version):
     """Waits until each host has switched to its system in a version."""
-    for name, system in systems(version).items():
-        hosts[name].wait_until_succeeds(f"test $(readlink -f /run/current-system) = {system}", timeout=long)
+    [described] = outputs(version)["legacyPackages"].values()
+    for name, host in hosts.items():
+        system = described["hosts"][name]["path"]
+        host.wait_until_succeeds(f"test $(readlink -f /run/current-system) = {system}", timeout=long)
 
 
 comment("Welcome!")
@@ -26,9 +25,11 @@ assert len(before) == 1, before
 wait_for_systems("released")
 
 with subtest("the hosts of the last release switch to this one"):
-    # r[declared.append] r[deploy.release]
+    # r[declared.append]
     commit("upgrade")
-    printed = workstation.succeed("cd ~/locket/example && nix run . -- deploy", timeout=long)
+    # The last release does not start this program by itself.
+    program = outputs("upgrade")["program"]["path"]
+    printed = workstation.succeed(f"cd ~/locket/example && {program}/bin/locket deploy", timeout=long)
     assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
     wait_for_systems("upgrade")
 
