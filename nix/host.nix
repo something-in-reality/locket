@@ -8,10 +8,13 @@
 #   fails if the host has to reboot. The unit of a switch starts it.
 # - `$LOCKET_SSHD`: `sshd -i` serves each connection to this Unix socket, and accepts the keys in
 #   `/run/locket/authorized_keys`, a file that the daemon writes, for every user.
+# - `$LOCKET_PORT`, if it is set: the daemon receives connections at this UDP port, and publishes its public addresses.
 {
   package,
   # Whether machines outside the locket can connect to the ports of HTTP, HTTPS and the relay.
   public,
+  # The UDP port at which a machine at a cloud can be reached.
+  port ? null,
 }:
 {
   config,
@@ -112,7 +115,10 @@ in
         description = "Locket";
         wantedBy = [ "multi-user.target" ];
         unitConfig.RequiresMountsFor = credential;
-        environment.LOCKET_SSHD = "/run/sshd.socket";
+        environment = {
+          LOCKET_SSHD = "/run/sshd.socket";
+          LOCKET_PORT = lib.mkIf (port != null) (toString port);
+        };
         # One restart at the end of a switch, if this unit has changed.
         stopIfChanged = false;
         serviceConfig = {
@@ -218,6 +224,7 @@ in
       443
       3340
     ];
+    networking.firewall.allowedUDPPorts = lib.optional (port != null) port;
 
     services.openssh = {
       enable = lib.mkOverride 1400 true;

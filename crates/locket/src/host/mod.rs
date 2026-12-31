@@ -63,7 +63,8 @@ async fn credential() -> Result<Credential> {
 pub(crate) async fn run() -> Result<()> {
     let mut terminate = unix::signal(unix::SignalKind::terminate())?;
     let credential = credential().await?;
-    let net = Net::host(credential.key.clone(), credential.locket, Public).await?;
+    let port = env::var("LOCKET_PORT").ok().map(|port| port.parse()).transpose()?;
+    let net = Net::host(credential.key.clone(), credential.locket, Public { port }).await?;
     let login_key = KeyData::from(Ed25519PublicKey(*credential.locket.as_bytes()));
     let login_key = ssh_key::PublicKey::from(login_key).to_openssh()?;
     // `sshd` accepts no file below a directory that a group can write, as `/run` of macOS is.

@@ -173,6 +173,34 @@ let
         ];
       };
     };
+    # r[address.published] The image is that of every host, also of one at home.
+    testPort = {
+      expr =
+        map
+          (config: [
+            (config.systemd.services.locket.environment.LOCKET_PORT or null)
+            config.networking.firewall.allowedUDPPorts
+          ])
+          [
+            hosts.nixosConfigurations.server.config
+            hosts.nixosConfigurations.workstation.config
+            (import ../image.nix { inherit self pkgs; }).config
+          ];
+      expected = [
+        [
+          "3341"
+          [ 3341 ]
+        ]
+        [
+          null
+          [ ]
+        ]
+        [
+          null
+          [ ]
+        ]
+      ];
+    };
     testSecrets = {
       expr = hosts.secrets;
       expected = secrets;

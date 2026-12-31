@@ -20,7 +20,7 @@ let
       accounts.api = "https://api.github.com";
     };
     google-cloud = {
-      description = "A `project` with the `machines` of hosts, which are in `zone`, and with the bucket of `log.storage` and other `buckets`. A machine has the `name` of its host by default, a `type`, the size of its `disk` in GiB, the number of days for which daily `snapshots` are kept, and what is `allowed` by its firewall rule. `image` is `packages.<platform>.image` of Locket in the project, and a new machine starts from it. Its host imports `nixosModules.disk`, or declares its file systems if it has another disk. `google-cloud.secret` is the key of a service account with the role Owner.";
+      description = "A `project` with the `machines` of hosts, which are in `zone`, and with the bucket of `log.storage` and other `buckets`. A machine has the `name` of its host by default, a `type`, the size of its `disk` in GiB, the number of days for which daily `snapshots` are kept, and what is `allowed` by its firewall rule, by default everything. UDP port 3341 is that of the locket. `image` is `packages.<platform>.image` of Locket in the project, and a new machine starts from it. Its host imports `nixosModules.disk`, or declares its file systems if it has another disk. `google-cloud.secret` is the key of a service account with the role Owner.";
       example = {
         project = "example";
         zone = "us-central1-a";

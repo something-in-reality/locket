@@ -94,6 +94,14 @@ A machine reaches a host by the relay that the host prefers, so `locket` needs t
 
 > `r[relay.members]` A relay MUST accept only machines that send the token of the locket.
 
+### The address of a machine at a cloud
+
+A machine finds a host by its endpoint ID in the DNS of iroh, which contains the relay that the host prefers. The first connection therefore takes about a second, until both know the address of the other. A machine in `google-cloud.machines` (RFC 0002) also publishes its public addresses there, and receives connections at UDP port 3341, so the first packet already goes to it directly. If a firewall drops the packet, the relay is used as for every other host.
+
+> `r[address.published]` A host MUST NOT publish its IP addresses there unless it is a machine at a cloud, and MUST NOT publish a private one.
+
+Every other host publishes only its relay, so whoever knows its endpoint ID does not learn where it is. The relay of a public host is an exception: its URL contains the address of that host, and each host that prefers this relay publishes the URL.
+
 ## Drawbacks
 
 - A site is not reachable while no public host is online.
@@ -102,6 +110,7 @@ A machine reaches a host by the relay that the host prefers, so `locket` needs t
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
 - A host that disappears without closing its connections, for example because it sleeps, seems connected for up to 90 s. A request to one of its apps waits for up to 30 s, and is then answered with the status 502.
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
+- Whoever knows the endpoint ID of a machine at a cloud can look up its address.
 - A transfer that takes more than 5 min is cut, also one of a module.
 - One visitor can occupy all 128 connections. The host then answers nobody else, and its log continues.
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.

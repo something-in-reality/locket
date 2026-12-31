@@ -83,7 +83,7 @@ pub(crate) async fn open() -> Result<Locket<impl Log>> {
     let (key, nix) = (key::locket()?, Nix::new()?);
     let declared = nix.configuration().await?;
     let host = declared.log.hosts[0].clone();
-    let net = Net::locket(key.clone(), Public).await?;
+    let net = Net::locket(key.clone(), Public::default()).await?;
     let log = net.log(derive_key(&key, &host.to_string()).public());
     Ok(Locket { key, nix, declared, log, providers: Vec::new() })
 }

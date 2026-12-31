@@ -18,7 +18,7 @@ use iroh::{
     EndpointAddr, RelayMap, RelayMode, TransportAddr,
     address_lookup::MemoryLookup,
     endpoint::{
-        self, PortmapperConfig,
+        self, Path, PortmapperConfig,
         presets::{self, Preset},
     },
     protocol::Router,
@@ -390,6 +390,27 @@ async fn a_machine_finds_a_host_whose_address_changes() {
     };
     let (own, other) = join!(finds(true), finds(false));
     assert!(own < Duration::from_secs(9) && other < Duration::from_secs(20), "{own:?} {other:?}");
+}
+
+// r[address.published]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_connection_uses_the_address_of_a_host_if_it_answers() {
+    let (relays, relay, _server) = run_relay_server().await.unwrap();
+    let machines = Machines { relays: Some(relays), ..Machines::new().await };
+    let host = machines.serve().await;
+    let id = host.net.endpoint().id();
+    host.net.endpoint().online().await;
+    // The firewall of a cloud drops what arrives at the other address.
+    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let open = host.net.endpoint().bound_sockets()[0];
+    for (address, is_direct) in [(open, true), (silent.local_addr().unwrap(), false)] {
+        let addresses = [TransportAddr::Relay(relay.clone()), TransportAddr::Ip(address)];
+        machines.addresses.set_endpoint_info(EndpointAddr::from_parts(id, addresses));
+        let laptop = machines.host(&SecretKey::generate()).await;
+        let connection = laptop.endpoint().connect(id, b"locket/1").await.unwrap();
+        let first = connection.paths().iter().find(Path::is_selected).map(|it| it.is_ip());
+        assert_eq!(first, Some(is_direct));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

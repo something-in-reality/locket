@@ -108,6 +108,7 @@ let
         (
           let
             packages = self.packages.${host.platform};
+            isCloud = (config.google-cloud.machines or { }) ? ${name};
           in
           if isDarwin host then
             import ./darwin.nix { inherit packages; }
@@ -115,6 +116,8 @@ let
             import ./host.nix {
               package = packages.default;
               inherit (host) public;
+              # r[address.published]
+              port = if isCloud then 3341 else null;
             }
         )
       ]

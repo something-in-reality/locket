@@ -20,7 +20,7 @@
 //!     locket: PublicKey,
 //!     log: impl Fn(Author) -> F + Send + Sync + 'static,
 //! ) -> Result<(), Box<dyn std::error::Error>> {
-//!     let net = Net::host(key, locket, Public).await?;
+//!     let net = Net::host(key, locket, Public::default()).await?;
 //!     let router = net.serve(Some(log), start_session);
 //!     net.online().await;
 //!     # std::future::pending::<()>().await;
@@ -36,7 +36,7 @@
 //! use locket_net::{Net, Public};
 //!
 //! async fn print(locket: SecretKey, log_host: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
-//!     let log = Net::locket(locket, Public).await?.log(log_host);
+//!     let log = Net::locket(locket, Public::default()).await?.log(log_host);
 //!     for event in log.read(&[Key::ALL], None).await.events {
 //!         println!("{} {}", event.position, event.key);
 //!     }
@@ -51,8 +51,10 @@ mod state;
 mod wire;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     pin::pin,
     sync::{Arc, PoisonError},
     time::Duration,
@@ -60,9 +62,13 @@ use std::{
 
 use futures::{FutureExt, StreamExt, future::join_all, stream::FuturesUnordered};
 use iroh::{
-    Endpoint, RelayConfig, RelayUrl, Watcher,
+    Endpoint, RelayConfig, RelayUrl, TransportAddr, Watcher,
+    address_lookup::{
+        AddrFilter, DnsAddressLookup, PkarrPublisher, PkarrPublisherBuilder, PkarrResolver,
+    },
     endpoint::{
-        Builder, Connection, QuicTransportConfig, RecvStream, SendStream, WeakConnectionHandle,
+        BindOpts, Builder, Connection, QuicTransportConfig, RecvStream, SendStream,
+        WeakConnectionHandle,
         presets::{self, Preset},
     },
     protocol::Router,
@@ -86,12 +92,58 @@ pub use wire::Protocol;
 const STREAMS: u32 = 1024;
 
 /// The relays and the address lookup that iroh's maintainers run, and mDNS in the local network.
-#[derive(Clone, Copy, Debug)]
-pub struct Public;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Public {
+    /// The UDP port at which others reach this machine from outside, if there is one. Its public
+    /// addresses are then published beside its relay.
+    pub port: Option<u16>,
+}
 
 impl Preset for Public {
     fn apply(self, builder: Builder) -> Builder {
-        presets::N0.apply(builder).address_lookup(mdns::Builder)
+        let builder = presets::N0.apply(builder).clear_address_lookup();
+        self.publish(builder, PkarrPublisher::n0_dns())
+            .address_lookup(PkarrResolver::n0_dns())
+            .address_lookup(DnsAddressLookup::n0_dns())
+            .address_lookup(mdns::Builder)
+    }
+}
+
+impl Public {
+    /// Publishes the relay of the machine, which is all that `publisher` does by itself, and its public
+    /// addresses at the port.
+    // r[address.published]
+    fn publish(self, builder: Builder, publisher: PkarrPublisherBuilder) -> Builder {
+        let Some(port) = self.port else { return builder.address_lookup(publisher) };
+        let is_published = move |address: &&TransportAddr| match address {
+            TransportAddr::Ip(address) => address.port() == port && is_public(address.ip()),
+            address => address.is_relay(),
+        };
+        let filter = AddrFilter::new(move |all| {
+            Cow::Owned(all.iter().filter(is_published).cloned().collect())
+        });
+        // A machine can have no IPv6.
+        let optional = BindOpts::default().set_is_required(false);
+        builder
+            .address_lookup(publisher.addr_filter(filter))
+            .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+            .and_then(|builder| {
+                builder.bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, port), optional)
+            })
+            .expect("a port makes a valid address")
+    }
+}
+
+/// Returns whether an address is one of the internet, and not of a local network or a provider.
+fn is_public(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(it) => {
+            let is_shared = it.octets()[0] == 100 && it.octets()[1] & 0xc0 == 64;
+            let is_local = it.is_private() || it.is_loopback() || it.is_link_local() || is_shared;
+            !(is_local || it.is_unspecified() || it.is_multicast() || it.is_broadcast())
+        }
+        // https://www.iana.org/assignments/ipv6-address-space
+        IpAddr::V6(it) => it.segments()[0] & 0xe000 == 0x2000,
     }
 }
 
@@ -380,5 +432,56 @@ impl Net {
         let mut connections = self.connections.lock().unwrap_or_else(PoisonError::into_inner);
         connections.retain(|connection| connection.upgrade().is_some());
         connections.push(connection.weak_handle());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::{
+        RelayMode,
+        address_lookup::AddressLookup,
+        test_utils::{DnsPkarrServer, run_relay_server},
+        tls::CaTlsConfig,
+    };
+
+    use super::*;
+
+    // r[address.published]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_machine_with_a_port_publishes_its_public_addresses() {
+        let (relays, relay, _server) = run_relay_server().await.unwrap();
+        let dns = DnsPkarrServer::run().await.unwrap();
+        let free = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let public = [IpAddr::from([198, 51, 100, 7]), "2001:db8::7".parse().unwrap()];
+        let relay = TransportAddr::Relay(relay);
+        let with_port = public.map(|ip| TransportAddr::Ip((ip, port).into()));
+        for (at, published) in [(None, vec![]), (Some(port), with_port.to_vec())] {
+            let builder = Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Custom(relays.clone()))
+                .ca_tls_config(CaTlsConfig::insecure_skip_verify())
+                .dns_resolver(dns.dns_resolver());
+            let publisher = PkarrPublisher::builder(dns.pkarr_url().clone());
+            let endpoint = Public { port: at }.publish(builder, publisher).bind().await.unwrap();
+            // The last one is at a port to which a router leads only for a while.
+            let others = ["192.168.1.7", "10.152.0.9", "100.64.0.7", "fd00::7", "fe80::7"];
+            let others = others.map(|ip| (ip.parse::<IpAddr>().unwrap(), port));
+            for address in others.into_iter().chain(public.map(|ip| (ip, port))) {
+                endpoint.add_external_addr(address.into()).await;
+            }
+            endpoint.add_external_addr((public[0], port ^ 1).into()).await;
+            endpoint.online().await;
+            // It publishes each change, one after another.
+            sleep(Duration::from_secs(3)).await;
+            dns.on_endpoint(&endpoint.id(), Duration::from_secs(10)).await.unwrap();
+
+            let lookup = DnsAddressLookup::builder("dns.iroh.test".into())
+                .dns_resolver(dns.dns_resolver())
+                .build();
+            let mut found = lookup.resolve(endpoint.id()).unwrap();
+            let found = found.next().await.unwrap().unwrap().to_endpoint_addr().addrs;
+            assert_eq!(found, published.into_iter().chain([relay.clone()]).collect());
+        }
     }
 }
