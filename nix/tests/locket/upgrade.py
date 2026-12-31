@@ -6,14 +6,10 @@ def comments():
     return re.findall(".* comment@1/.*", locket("log"))
 
 
-def outputs(version):
-    """Returns the outputs of the flake of a version."""
-    return json.load(open(f"{evaluated[version]}/outputs.json"))
-
-
 def wait_for_systems(version):
     """Waits until each host has switched to its system in a version."""
-    [described] = outputs(version)["legacyPackages"].values()
+    outputs = json.load(open(f"{evaluated[version]}/outputs.json"))
+    [described] = outputs["legacyPackages"].values()
     for name, host in hosts.items():
         system = described["hosts"][name]["path"]
         host.wait_until_succeeds(f"test $(readlink -f /run/current-system) = {system}", timeout=long)
@@ -27,9 +23,8 @@ wait_for_systems("released")
 with subtest("the hosts of the last release switch to this one"):
     # r[declared.append]
     commit("upgrade")
-    # The last release does not start this program by itself.
-    program = outputs("upgrade")["program"]["path"]
-    printed = workstation.succeed(f"cd ~/locket/example && {program}/bin/locket deploy", timeout=long)
+    # r[deploy.program]
+    printed = locket("deploy")
     assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
     wait_for_systems("upgrade")
 
