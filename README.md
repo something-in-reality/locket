@@ -94,6 +94,23 @@ from it. [`rfcs/0004-state.md`](rfcs/0004-state.md) describes this, and how to r
 - `users/alice/github.secret` is at `/run/secrets/alice/github`, and only `alice` can read it.
 - `locket secret read modules/mail/admin.secret` prints a secret.
 
+## Accounts
+Settings at Cloudflare, GitHub and Google Cloud are declared in `flake.nix` too, with the names and values of the vendor:
+
+```nix
+cloudflare.zones."example.org".settings.min_tls_version = "1.2";
+github.repositories."alice/notes".description = "Notes";
+```
+
+1. Seal a token of the vendor: `locket secret seal cloudflare.secret`, `github.secret` or `google-cloud.secret`.
+2. Declare the zone, the repository or the project. `locket diff` prints each change that `locket deploy` would make there.
+3. A line with `!` exists and is not declared. Add it to the configuration, or delete it: `locket deploy --delete repository/alice/old`.
+   For a record, the name has its type and value too, as in the line.
+
+Only what is declared is changed. Once everything in a zone is declared, Locket manages the zone completely: it then deletes
+the records and rules that are added by hand. [`rfcs/0002-providers.md`](rfcs/0002-providers.md) has the details, and how to
+declare a machine at Google Cloud.
+
 ## Apps
 `locket app new visits` makes an app that handles one type of event, and prints the lines for `flake.nix`. An app is a
 WebAssembly component. It keeps its state in the log, and has no files. `example/` has six:
@@ -115,6 +132,32 @@ host, in `/var/lib/locket/mirror/storage`.
   apps is lost. The hosts keep running. Restart `locket` on each before the next deployment, since they expect a higher
   number than its first one.
 - **The root key was stolen:** its holder controls every host. Make a new locket with a new key.
+
+## How it is built
+```text
+          flake.nix ── locket deploy ──> the log ──> locket host, on each host
+                            │          (a bucket)      ├─ performs the steps of its system
+                            └─> providers              ├─ runs the apps
+                                (the vendors)          └─ answers web requests
+```
+
+`locket deploy` evaluates and builds the configuration, signs it and appends it to the log. The log is the only state: one host
+writes it to the storage, and the others read it from this host. Apps, the providers and the decisions about a host's system are
+WebAssembly components. They receive events and publish events, and the host or `locket` performs what these ask for.
+
+| Crate | Contents | Uses |
+|---|---|---|
+| `protocol` | the decisions, as functions without effects, which the [proofs](proofs/README.md) are about | |
+| `core` | events, the interface of the log, the configuration | `protocol` |
+| `log` | the log in a bucket, a directory or memory | `core`, `protocol` |
+| `net` | the connections between the hosts, by [iroh](https://www.iroh.computer) | `core` |
+| `runtime` | runs components, by [wasmtime](https://wasmtime.dev) | `core`, `protocol` |
+| `web` | addresses, certificates and requests | `core`, `net` |
+| `switch` | the component that decides the steps of a host | `protocol` |
+| `provider`, and one crate for each vendor | the components for the accounts | |
+| `locket` | the command, and the daemon | the others, and the components |
+
+`nix/` has the modules for NixOS and nix-darwin, and `wit/` the interfaces of the components.
 
 ## More
 [`rfcs/0001-core.md`](rfcs/0001-core.md) describes how it works, [`example/`](example/) is a complete configuration, and
