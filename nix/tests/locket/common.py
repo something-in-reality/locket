@@ -22,8 +22,9 @@ def locket(arguments):
 def print_network():
     """Prints who hears whom, for a host that does not find the log host."""
     seen = "ip -brief address; ip route; ip neighbor; ip -statistics link show eth0; cat /proc/net/igmp; ss -uapn"
+    packets = "timeout 5 tcpdump -vvnni eth0 -c 60 'arp or dst net 192.168.1.0/24 or dst net 224.0.0.0/4'"
     for host, other in [(server, "192.168.1.3"), (workstation, "192.168.1.2")]:
-        command = f"(set +e; ping -c 2 -W 1 {other}; {seen}; timeout 5 tcpdump -nni eth0 -c 60) 2>&1"
+        command = f"(set +e; ping -c 2 -W 1 {other}; {seen}; {packets}) 2>&1"
         print(host.execute(command, timeout=dt.timedelta(seconds=20))[1])
 
 
