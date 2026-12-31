@@ -79,6 +79,17 @@ in
       "cd /var/lib/locket && { touch activating && ${config.system.profile}/activate && rm activating; } > /var/log/locket-switch.log 2>&1"
     ];
 
+    # nix-darwin's job sets `/run/current-system`, `/etc` and the keys of the keyboard at each start of the machine, after it
+    # has checked that it can change the apps. `/bin/sh` waits for the volume with the launcher, and becomes the launcher.
+    launchd.daemons.activate-system.serviceConfig = {
+      ProgramArguments = lib.mkForce [
+        "/bin/sh"
+        "-c"
+        "/bin/wait4path /nix/store && exec ${launcher} ${config.launchd.daemons.activate-system.command}"
+      ];
+      StandardErrorPath = "/var/log/activate-system.log";
+    };
+
     launchd.daemons.locket-sshd.serviceConfig = {
       ProgramArguments = [
         "/usr/sbin/sshd"

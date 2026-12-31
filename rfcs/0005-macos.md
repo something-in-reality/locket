@@ -32,7 +32,7 @@ It asks for the output of `locket key laptop`, and for one permission: macOS pro
 
 | Program | Needed for |
 |---|---|
-| `Locket`, whose path the command prints | switching to a system that installs apps, and the backup of protected files |
+| `Locket`, whose path the command prints | switching to a system that installs apps, each start with it, and the backup of protected files |
 | `/usr/sbin/sshd`, if wanted | files such as `~/Documents` in a login |
 
 The Mac then connects and switches to its system, which `locket deploy` publishes before or after. From then on, `locket deploy` and `locket run laptop` work as for every other host, and neither a new release of Locket nor a new system needs the permission again. The system of a Mac is built on a Mac: on the one from which the user deploys, or on a connected host (RFC 0002).
@@ -75,7 +75,7 @@ A guest of a Mac is a host of its own, which the app [Hypervisor](https://github
 
 ### Launcher
 
-The launchd jobs that activate a system and that save the state start with the launcher, `<store path>/bin/Locket`. It runs its arguments as a child process and remains its parent, so macOS applies its permission to the child.
+The launchd jobs that activate a system, that set it up at a start and that save the state run the launcher, `<store path>/bin/Locket`. It runs its arguments as a child process and remains its parent, so macOS applies its permission to the child.
 
 macOS identifies a program without a certificate by its path and the hash of its code. The launcher is therefore a derivation of its own: one source file, which `rustc` compiles without Cargo, and an input of the flake that pins the revision of nixpkgs. Neither the sources of Locket nor its nixpkgs are an input of the derivation.
 
@@ -102,7 +102,11 @@ The definition of the job is the same in every system, so an activation does not
 
 > `r[macos.complete]` A host MUST NOT publish `switched` for a system whose last activation has not succeeded.
 
-At a start, nix-darwin sets `/run/current-system` to the system of the profile and activates `/etc` alone. After an activation that has failed or was interrupted, a restart would otherwise make the system the running one. The job therefore creates the file `/var/lib/locket/activating` before the activation, and removes it after a success. As long as it exists, the host activates the system of the configuration, once for each start of the daemon.
+At a start, nix-darwin's job `activate-system` sets `/run/current-system` to the system of the profile, and activates only `/etc` and the mapping of the keyboard, which macOS forgets. Before the last two, it checks that it can change the apps, and ends if it can't. Locket's module therefore runs its script with the launcher, once the volume with the Nix store is there.
+
+> `r[macos.start]` The system of the profile MUST be set up at a start, also without a connection to the log.
+
+After an activation that has failed or was interrupted, a restart would otherwise make the system the running one. The job `locket-switch` therefore creates the file `/var/lib/locket/activating` before the activation, and removes it after a success. As long as it exists, the host activates the system of the configuration, once for each start of the daemon.
 
 The profile is set before the activation, as `darwin-rebuild` does it: an activation starts nix-darwin's job `activate-system` again if `/etc` has changed, and this job takes `/etc` from the system of the profile.
 

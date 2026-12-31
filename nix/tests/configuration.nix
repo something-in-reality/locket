@@ -433,6 +433,30 @@ let
       expr = lib.isString laptop.system.build.toplevel.drvPath;
       expected = true;
     };
+    # r[macos.start] The script is that of nix-darwin.
+    testMacStart = {
+      expr =
+        let
+          inherit (laptop.launchd.daemons.activate-system) command serviceConfig;
+          words = lib.splitString " " (lib.last serviceConfig.ProgramArguments);
+        in
+        {
+          inherit (serviceConfig) RunAtLoad;
+          isScript = lib.last words == toString command && lib.hasSuffix "-activate-system-start" command;
+          before = lib.init words;
+        };
+      expected = {
+        RunAtLoad = true;
+        isScript = true;
+        before = [
+          "/bin/wait4path"
+          "/nix/store"
+          "&&"
+          "exec"
+          (lib.getExe self.packages.aarch64-darwin.launcher)
+        ];
+      };
+    };
     # The secrets are written after the users exist, and before the daemons start.
     testMacSecrets = {
       expr = lib.unique (
