@@ -636,6 +636,21 @@ async fn what_is_not_declared_does_not_change() {
     assert_eq!([&*lines[1], &*lines[3]], ["+ address/web", old]);
 }
 
+// r[provider.address]
+#[tokio::test(start_paused = true)]
+async fn a_zone_is_read_when_the_records_are_known() {
+    let server = Server::default();
+    server.zone("example.org", &[]);
+    let run = Run::new("cloudflare", json!({ "zones": { "example.org": {} } }));
+    let mut provider = run.load(&server, false).await;
+    provider.run(|_| {}).await.unwrap();
+    // The hosts switch, and somebody else makes the record.
+    let record = a("www.example.org", "203.0.113.1");
+    server.insert_record("example.org", &record);
+    provider.run(|it| it.records = Some(json!([record]).to_string())).await.unwrap();
+    assert_eq!(provider.lines, [format!("+ record/{MARK}")]);
+}
+
 // r[provider.renamed]
 #[tokio::test(start_paused = true)]
 async fn a_repository_is_found_by_any_spelling() {
