@@ -169,7 +169,7 @@ The runtime repeats a request after an error of the network, a status 5xx, 408, 
 
 `locket deploy` first checks the configuration: the commit, the evaluation, the links of the apps and the secrets. Then it runs the providers of machines, builds the systems, which a new machine can do, and stores them. If the log does not answer, its host can lack its machine, without which there is no deployed commit to compare. In this case the providers first make only this machine and what it needs, and `locket deploy` says so.
 
-> `r[provider.first]` `locket deploy` MUST NOT change a resource before the checks that can refuse the deployment, except that it makes the missing machine of the log host. A provider of machines MUST check all of them before it changes one.
+> `r[provider.first]` `locket deploy` MUST NOT change a resource before the checks that can refuse the deployment, except that it makes the missing machine of the log host. Every provider MUST make all of its checks before its first change, so an error that it finds itself leaves the resources as they are.
 
 It runs the providers of records before it publishes the configuration: a public host orders the certificate of a new name as soon as it has the configuration, and a certificate authority limits the orders that fail because the name does not resolve. The others run after the hosts have switched, so an outage of GitHub does not prevent a deployment.
 

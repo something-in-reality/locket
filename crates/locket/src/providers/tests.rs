@@ -223,7 +223,7 @@ impl Run {
     }
 
     /// Returns the error of a deployment, which has changed nothing. `locket diff` prints the same.
-    // r[provider.diff]
+    // r[provider.first] r[provider.diff]
     async fn error(&self, server: &Server) -> String {
         let before = server.state();
         let (diff, shown) = self.run(server, true).await;
@@ -640,6 +640,40 @@ async fn what_is_not_declared_does_not_change() {
     assert_eq!(lines[0], r#"+ firewall/web  allowed [{"IPProtocol":"all"}], targetTags ["web"]"#);
     assert!(lines[2].contains(r#""natIP":"address/web""#), "{}", lines[2]);
     assert_eq!([&*lines[1], &*lines[3]], ["+ address/web", old]);
+}
+
+// r[provider.first]
+#[tokio::test(start_paused = true)]
+async fn everything_is_checked_before_the_first_change() {
+    let server = Server::default();
+    server.organization("lab", &["alice", "bob"]);
+    let old = json!({ "full_name": "alice/old", "private": false, "archived": true });
+    server.insert("repos/alice/old", old.clone());
+    server.insert("repos/alice/first", old);
+    server.rename("first", "second");
+    let lab =
+        json!({ "settings": { "blog": "https://example.org" }, "members": { "alice": "admin" } });
+    for (repository, error) in [
+        ("alice/old", "`repository/alice/old` is archived"),
+        ("alice/first", "`repository/alice/first` has now the name `alice/second`"),
+        ("carol/notes", "`carol` is neither in `github.organizations` nor the user of the token"),
+    ] {
+        let resources = json!({ "organizations": { "lab": lab.clone() },
+            "repositories": { "alice/new": {}, repository: { "private": true } } });
+        let found = Run::new("github", resources).error(&server).await;
+        assert!(found.starts_with(error), "{found}");
+    }
+
+    // The second zone has a conflict.
+    let server = Server::default();
+    let alias = json!({ "name": "www.example.org", "type": "CNAME", "content": "example.net" });
+    server.zone("example.org", &[alias]);
+    server.zone("example.com", &[]);
+    server.zone("example.net", &[]);
+    let zones = json!({ "zones": { "example.com": { "settings": { "ssl": "strict" } },
+        "example.org": { "records": [a("www.example.org", "203.0.113.1")] } } });
+    let run = Run::new("cloudflare", zones);
+    assert!(run.error(&server).await.contains("is not declared, so `record/www.example.org A"));
 }
 
 // r[provider.diff]
@@ -1141,6 +1175,7 @@ async fn converge(vendor: &'static str, is_native: bool, random: &mut StdRng) {
         let (lines, result) = new.run(&server, true).await;
         assert_eq!(server.state(), state);
         let Err(error) = result else { break lines };
+        assert!(lines.iter().all(|line| line.starts_with('!')), "{lines:#?}");
         // A record that has to go first is named.
         let error = error.root_cause().to_string();
         new.deletes.push(error.rsplit('\'').nth(1).expect(&error).to_owned());

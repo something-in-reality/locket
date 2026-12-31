@@ -79,23 +79,26 @@ pub fn provide(Declared { zones }: &Declared, vendor: &mut Vendor) -> Result<(),
         };
         return Err(Stop::Failed(format!("the record `{}` {problem}", id(record))));
     }
-    for (name, zone) in zones {
+    // r[provider.first]
+    let checked = zones.iter().map(|(name, zone)| {
         let records = records.iter().filter(|(_, zone)| *zone == Some(name));
         let records = records.map(|(record, _)| normal((*record).clone())).collect();
-        apply(vendor, name, zone, &all.present[name].target, records)?;
-    }
-    Ok(())
+        check(vendor, name, zone, &all.present[name].target, records)
+    });
+    let checked = checked.collect::<Result<Vec<_>, _>>()?;
+    checked.into_iter().try_for_each(|change| change(vendor))
 }
 
 // r[provider.names]
-/// Makes the settings, the records and the rules of a zone the declared ones.
-fn apply(
+/// Checks the records of a zone, and returns what makes its settings, records and rules the declared
+/// ones.
+fn check<'a>(
     vendor: &mut Vendor,
-    zone: &str,
-    Zone { settings, bots, rules, .. }: &Zone,
-    path: &str,
+    zone: &'a str,
+    Zone { settings, bots, rules, .. }: &'a Zone,
+    path: &'a str,
     mut declared: Records,
-) -> Result<(), Stop> {
+) -> Result<impl FnOnce(&mut Vendor) -> Result<(), Stop> + use<'a>, Stop> {
     let mut rulesets = Kind { name: "rules", present: BTreeMap::new() };
     for ruleset in vendor.list(&format!("{path}/rulesets?per_page=50"), "/result")? {
         if ruleset["kind"] == "zone" {
@@ -110,7 +113,7 @@ fn apply(
     let mark = json!({ "name": format!("_locket.{zone}"), "type": "TXT", "content": MANAGED });
     let (mark, marked) = normal(mark);
     let is_managed = present.remove(&mark).is_some();
-    let is_kept = |vendor: &Vendor, id: &str| !is_managed && !vendor.may_delete(id);
+    let is_kept = move |vendor: &Vendor, id: &str| !is_managed && !vendor.may_delete(id);
 
     // Each declared record that a present one becomes.
     let mut pairs = Vec::new();
@@ -135,64 +138,66 @@ fn apply(
     refuse_conflicts(zone, &declared, &kept, &foreign)?;
     pair(&mut declared, &mut present, is_same_set);
 
-    let id = format!("zone/{zone}");
-    for (setting, value) in settings {
-        let target = format!("{path}/settings/{setting}");
-        let present = json!({ setting: vendor.get(&target)?["result"]["value"] });
-        vendor.update(&id, &present, &json!({ setting: value }), |_| {
-            ("PATCH", target, json!({ "value": value }))
-        })?;
-    }
-    if !bots.is_empty() {
-        let (target, bots) = (format!("{path}/bot_management"), Value::from(bots.clone()));
-        let present = vendor.get(&target)?["result"].take();
-        vendor.update(&id, &present, &bots, |_| ("PUT", target, bots.clone()))?;
-    }
-
-    // r[provider.atomic]
-    let (mut deletes, mut patches, mut posts) = (Vec::new(), Vec::new(), Vec::new());
-    for ((old, present), record) in pairs {
-        let id = format!("record/{old}");
-        if !has_identity(&present, &record) && vendor.may_delete(&id) {
-            vendor.note(format!("- {id}"));
+    Ok(move |vendor: &mut Vendor| {
+        let id = format!("zone/{zone}");
+        for (setting, value) in settings {
+            let target = format!("{path}/settings/{setting}");
+            let present = json!({ setting: vendor.get(&target)?["result"]["value"] });
+            vendor.update(&id, &present, &json!({ setting: value }), |_| {
+                ("PATCH", target, json!({ "value": value }))
+            })?;
         }
-        let mut changed = vendor.compare(&id, &present, &record);
-        if !changed.is_empty() {
-            changed.insert("id".to_owned(), present["id"].clone());
-            patches.push(changed);
+        if !bots.is_empty() {
+            let (target, bots) = (format!("{path}/bot_management"), Value::from(bots.clone()));
+            let present = vendor.get(&target)?["result"].take();
+            vendor.update(&id, &present, &bots, |_| ("PUT", target, bots.clone()))?;
         }
-    }
-    for (old, record) in present {
-        vendor.note(format!("- record/{old}"));
-        deletes.push(json!({ "id": record["id"] }));
-    }
-    let is_ruled = |name: &str| rules.keys().any(|phase| name == format!("{zone}/{phase}"));
-    let mut others = rulesets.present.keys().filter(|name| !is_ruled(name));
-    let remains = others.any(|name| is_kept(vendor, &format!("rules/{name}")));
-    if !is_managed && !remains && kept.is_empty() {
-        declared.insert(mark, marked);
-    }
-    for (new, record) in declared {
-        vendor.note(added(&format!("record/{new}"), &record));
-        posts.push(record);
-    }
-    for old in kept.keys() {
-        vendor.note(format!("! record/{old}  is not declared"));
-    }
-    if !(deletes.is_empty() && patches.is_empty() && posts.is_empty()) {
-        let batch = json!({ "deletes": deletes, "patches": patches, "posts": posts });
-        vendor.send("POST", &format!("{path}/dns_records/batch"), batch)?;
-    }
 
-    for (phase, rules) in rules {
-        let name = format!("{zone}/{phase}");
-        let target = format!("{path}/rulesets/phases/{phase}/entrypoint");
-        let now = rulesets.present.get(&name).map_or(&Value::Null, |it| &it.fields);
-        let rules = merged(&now["rules"], &rules.clone().into());
-        let ruleset = json!({ "description": text(now, "description"), "rules": rules });
-        vendor.make(&rulesets, &name, &ruleset, ("PUT", &target))?;
-    }
-    vendor.delete_others(&rulesets, |_| !is_managed, is_ruled)
+        // r[provider.atomic]
+        let (mut deletes, mut patches, mut posts) = (Vec::new(), Vec::new(), Vec::new());
+        for ((old, present), record) in pairs {
+            let id = format!("record/{old}");
+            if !has_identity(&present, &record) && vendor.may_delete(&id) {
+                vendor.note(format!("- {id}"));
+            }
+            let mut changed = vendor.compare(&id, &present, &record);
+            if !changed.is_empty() {
+                changed.insert("id".to_owned(), present["id"].clone());
+                patches.push(changed);
+            }
+        }
+        for (old, record) in present {
+            vendor.note(format!("- record/{old}"));
+            deletes.push(json!({ "id": record["id"] }));
+        }
+        let is_ruled = |name: &str| rules.keys().any(|phase| name == format!("{zone}/{phase}"));
+        let mut others = rulesets.present.keys().filter(|name| !is_ruled(name));
+        let remains = others.any(|name| is_kept(vendor, &format!("rules/{name}")));
+        if !is_managed && !remains && kept.is_empty() {
+            declared.insert(mark, marked);
+        }
+        for (new, record) in declared {
+            vendor.note(added(&format!("record/{new}"), &record));
+            posts.push(record);
+        }
+        for old in kept.keys() {
+            vendor.note(format!("! record/{old}  is not declared"));
+        }
+        if !(deletes.is_empty() && patches.is_empty() && posts.is_empty()) {
+            let batch = json!({ "deletes": deletes, "patches": patches, "posts": posts });
+            vendor.send("POST", &format!("{path}/dns_records/batch"), batch)?;
+        }
+
+        for (phase, rules) in rules {
+            let name = format!("{zone}/{phase}");
+            let target = format!("{path}/rulesets/phases/{phase}/entrypoint");
+            let now = rulesets.present.get(&name).map_or(&Value::Null, |it| &it.fields);
+            let rules = merged(&now["rules"], &rules.clone().into());
+            let ruleset = json!({ "description": text(now, "description"), "rules": rules });
+            vendor.make(&rulesets, &name, &ruleset, ("PUT", &target))?;
+        }
+        vendor.delete_others(&rulesets, |_| !is_managed, is_ruled)
+    })
 }
 
 // r[provider.repeat]
