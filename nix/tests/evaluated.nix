@@ -15,7 +15,22 @@ let
       ": > $out"
     ];
   };
-  flake = pkgs.writeText "flake.nix" "{ outputs = _: builtins.fromJSON (builtins.readFile ./outputs.json); }";
+  flake = pkgs.writeText "flake.nix" ''
+    {
+      outputs =
+        _:
+        let
+          outputs = builtins.fromJSON (builtins.readFile ./outputs.json);
+        in
+        outputs
+        // {
+          packages.${platform}.default = {
+            outPath = outputs.program.path;
+            drvPath = outputs.program.derivation;
+          };
+        };
+    }
+  '';
 in
 pkgs.runCommand "evaluated"
   {
@@ -24,8 +39,10 @@ pkgs.runCommand "evaluated"
       # A store that has a derivation has its output, too.
       inherit nothing;
       legacyPackages.${platform} = lib.mapAttrs (_: describe) outputs.legacyPackages.${platform};
-      packages = lib.optionalAttrs (outputs ? packages) {
-        ${platform}.default = lib.getExe' outputs.packages.${platform}.default "locket";
+      # A set with `outPath` is a string in JSON.
+      program = {
+        path = outputs.packages.${platform}.default;
+        derivation = nothing.drvPath;
       };
     };
     passAsFile = [ "json" ];

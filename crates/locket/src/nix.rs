@@ -2,9 +2,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env::consts,
+    env::{self, consts},
     fs,
     io::Seek,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process,
     sync::Arc,
@@ -159,9 +160,28 @@ impl Nix {
     pub(crate) async fn evaluate<T: DeserializeOwned>(&self, output: &str) -> Result<T> {
         let output = output.to_owned();
         let json = self.with_flake(move |flake| Ok(flake.json(&output)?)).await?;
-        // r[deploy.release]
-        serde_json::from_str(&json)
-            .context("the flake uses another release of Locket: run `nix run . -- deploy`")
+        Ok(serde_json::from_str(&json)?)
+    }
+
+    // r[deploy.program]
+    /// Replaces this program by the one that the flake names, unless it is that one. The arguments are
+    /// the same.
+    pub(crate) async fn start_named() -> Result<()> {
+        let nix = Self::new()?;
+        let output = format!("packages.{}.default", Self::platform());
+        let package: PathBuf = nix.evaluate(&format!("{output}.outPath")).await?;
+        let named = package.join("bin/locket");
+        let running = fs::canonicalize(env::current_exe()?).ok();
+        if running.is_some() && running == fs::canonicalize(&named).ok() {
+            return Ok(());
+        }
+        let derivation: PathBuf = nix.evaluate(&format!("{output}.drvPath")).await?;
+        let built = nix.build(None, &[&derivation]).await;
+        built.context("the `locket` that the flake names can't be built")?;
+        // The new program does not know the directory of this value.
+        drop(nix);
+        let error = process::Command::new(&named).args(env::args_os().skip(1)).exec();
+        Err(error).with_context(|| format!("`{}`", named.display()))
     }
 
     /// Replaces the revisions of the inputs of the flake, or that of one of them.

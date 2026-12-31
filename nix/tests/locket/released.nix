@@ -18,7 +18,7 @@
         case "$*" in
           "eval --json .#"*) printed ".''${3#.#}" ;;
           # The default package of the flake.
-          "run . -- "*) shift 3; exec "$(printed '.packages[].default')" "$@" ;;
+          "run . -- "*) shift 3; exec "$(printed .program.path)/bin/locket" "$@" ;;
           # Without arguments, it would build the default package.
           "build --no-link "*) ;;
           *) echo "error: nix $*" >&2; exit 1 ;;

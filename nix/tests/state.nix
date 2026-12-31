@@ -12,6 +12,7 @@ let
   flake = import ./evaluated.nix {
     inherit pkgs;
     outputs = {
+      inherit (self) packages;
       locket = {
         log = {
           hosts = [ "server" ];

@@ -57,7 +57,11 @@ let
     };
   };
 
-  # The directory has the files `description` and `source`, too, and the secret of a provider that it declares.
+  # Another program, which prints its arguments.
+  other = pkgs.writeShellScriptBin "locket" "echo \"other $*\"";
+
+  # The directory has the files `description` and `source`, too, and the secret of a provider that it declares. The file
+  # `program` says that it names another program: `other`, or one that can't be built.
   flake = pkgs.writeText "flake.nix" ''
     {
       outputs =
@@ -75,6 +79,13 @@ let
         in
         {
           locket = read ./description;
+          packages.${platform}.default =
+            if !(builtins.pathExists ./program) then
+              { outPath = "${locket}"; drvPath = (system "program").drvPath; }
+            else if builtins.readFile ./program == "other\n" then
+              { outPath = "${other}"; drvPath = (system "program").drvPath; }
+            else
+              derivation { name = "none"; system = "${platform}"; builder = "/bin/sh"; args = [ "-c" "exit 1" ]; };
           legacyPackages.${platform} = {
             hosts = builtins.mapAttrs (name: _: {
               path = system name;
@@ -240,6 +251,16 @@ pkgs.testers.runNixOSTest {
         server.succeed("ls /nix/store | grep built-laptop$")
         laptop.wait_until_succeeds("ls /nix/store | grep built-laptop$", timeout=long)
         laptop.fail("ls /nix/store | grep built-server$")
+
+    # r[deploy.program]
+    with subtest("the program that the flake names takes the place of the installed one"):
+        alice("echo other > program && git add program")
+        assert alice("locket diff").endswith("other diff\n")
+        assert alice("locket deploy --delete a/b").endswith("other deploy --delete a/b\n")
+        alice("echo none > program")
+        error = alice("locket diff", check=False)
+        assert "the `locket` that the flake names can't be built" in error, error
+        alice("git reset -q && rm program")
 
     # r[provider.first]
     with subtest("a deployment that is refused makes no machine"):

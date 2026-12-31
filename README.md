@@ -31,14 +31,9 @@ words down.** Every other key is derived from them, and nobody can restore them.
 From then on: edit, commit, `locket deploy`. `locket diff` prints what would change, and which hosts restart.
 
 ## Updates
-`locket update` replaces the revisions of all inputs in `flake.lock`, and `locket update nixpkgs` those of one. Another release
-of Locket is deployed with its own program, which every host has afterwards:
-
-```console
-$ locket update locket
-$ git commit --all --message "Update Locket"
-$ nix run . -- deploy
-```
+`locket update` replaces the revisions of all inputs in `flake.lock`, and `locket update nixpkgs` those of one, such as
+`locket`. `locket diff` and `locket deploy` start the program of the release that `flake.lock` names, and every host has it
+after the deployment.
 
 ## Another host
 1. Declare it in `flake.nix`: `hosts.<host> = { platform = "x86_64-linux"; users = [ "alice" ]; modules = [ "base" "<host>" ]; };`

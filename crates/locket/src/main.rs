@@ -25,6 +25,8 @@ use locket_core::{AppName, Encrypted, HostName};
 use tokio::runtime::Runtime;
 use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
+use crate::nix::Nix;
+
 /// Deploys hosts and apps from one Nix configuration
 #[derive(Parser)]
 #[command(version, override_help = include_str!("help.txt"), disable_help_subcommand = true)]
@@ -127,13 +129,16 @@ fn main() -> ExitCode {
 }
 
 async fn execute(command: Command) -> Result<ExitCode> {
+    if matches!(command, Command::Deploy { .. } | Command::Diff) {
+        Nix::start_named().await?;
+    }
     match command {
         Command::New { name } => new::locket(&name).await?,
         Command::Deploy { deletes } => {
             return deploy::apply(false, &deletes).await?.deploy(&deletes).await;
         }
         Command::Diff => Box::pin(deploy::apply(true, &[]).await?.diff()).await?,
-        Command::Update { input } => nix::Nix::new()?.update(input).await?,
+        Command::Update { input } => Nix::new()?.update(input).await?,
         Command::Log { key } => events::print(key).await?,
         Command::Run { host, command } => return run::run(&host, &command).await,
         Command::App(App::New { name }) => new::app(&name.to_string()).await?,
@@ -154,7 +159,7 @@ async fn execute(command: Command) -> Result<ExitCode> {
         }
         Command::Key { host: None } => println!("{}", key::root()?),
         Command::Key { host: Some(host) } => {
-            let configuration = nix::Nix::new()?.configuration().await?;
+            let configuration = Nix::new()?.configuration().await?;
             println!("{}", key::credential(host, &configuration, &key::locket()?)?);
         }
         Command::Host { task: None } => host::run().await?,

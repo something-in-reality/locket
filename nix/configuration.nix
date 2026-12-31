@@ -5,7 +5,7 @@
 # - `legacyPackages.<platform>`: the descriptions `hosts.<name>`, `apps.<name>` and `providers.<name>`, as `locket` on this
 #   platform deploys them. Systems, secrets and components are store paths. Nix expects programs in the output `apps`
 #   of a flake.
-# - `packages.<platform>.default`: `locket`, which `nix run . -- deploy` runs.
+# - `packages.<platform>.default`: `locket`, which deploys this configuration.
 # - `nixosConfigurations.<name>` and `darwinConfigurations.<name>`.
 {
   self,
@@ -217,7 +217,7 @@ in
 {
   locket = config;
   secrets = lib.concatMapAttrs (_: it: it.config.services.locket.secrets) systems;
-  # r[deploy.release]
+  # r[deploy.program]
   packages = lib.mapAttrs (_: packages: { inherit (packages) default; }) self.packages;
   legacyPackages = lib.mapAttrs (platform: packages: {
     hosts = lib.mapAttrs hostOf config.hosts;
