@@ -44,6 +44,8 @@ pub(crate) struct Provider<O> {
     known: locket_provider::Declared,
     /// What it has printed.
     pub(crate) lines: Vec<String>,
+    /// Why it has failed since [`start`](Self::start).
+    error: Option<anyhow::Error>,
 }
 
 impl<O: Outside> Provider<O> {
@@ -67,7 +69,7 @@ impl<O: Outside> Provider<O> {
         let (log, app) = Box::pin(loaded).await?;
         let resources = declared.resources.to_string();
         let known = locket_provider::Declared { resources, deletes, hosts: None, records: None };
-        Ok(Self { makes: declared.makes, name, app, log, known, lines: Vec::new() })
+        Ok(Self { makes: declared.makes, name, app, log, known, lines: Vec::new(), error: None })
     }
 
     /// Makes the resources the declared ones, as far as what is known permits, after `know` has
@@ -76,7 +78,21 @@ impl<O: Outside> Provider<O> {
         &mut self,
         know: impl FnOnce(&mut locket_provider::Declared),
     ) -> Result<()> {
+        if let Some(error) = self.error.take() {
+            return Err(error);
+        }
         know(&mut self.known);
+        self.follow(true).await
+    }
+
+    /// Asks for what [`run`](Self::run) needs, as far as it follows from the configuration. Only for a
+    /// provider that prints the changes and makes none.
+    pub(crate) async fn start(&mut self) {
+        self.error = self.follow(false).await.err();
+    }
+
+    /// Follows the provider until it has ended or waits.
+    async fn follow(&mut self, prints: bool) -> Result<()> {
         let Self { name, log, app, known, lines, .. } = self;
         let mut batch = Batch::after(log.read(&[], None).await.position);
         batch.publish(&name, Some(known));
@@ -92,7 +108,8 @@ impl<O: Outside> Provider<O> {
                         bail!(reason);
                     }
                     let Ok(Some(provided)) = event.decode::<Provided>() else { continue };
-                    for line in provided.lines.into_iter().skip(lines.len()) {
+                    let new = provided.lines.into_iter().skip(lines.len());
+                    for line in new.filter(|_| prints) {
                         println!("{line}");
                         lines.push(line);
                     }

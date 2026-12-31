@@ -2,14 +2,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs,
+    fs, mem,
     path::PathBuf,
     process::ExitCode,
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use futures::{StreamExt, TryStreamExt, future, stream};
+use futures::{FutureExt as _, StreamExt, TryStreamExt, future, stream};
 use jiff::Timestamp;
 use locket_core::{
     App, AppName, AppendError, Archive, Argument, Batch, Configuration, Connected, Declared,
@@ -132,8 +132,16 @@ impl<L: Log> Locket<L> {
 
     /// Prints what a deployment would change.
     pub(crate) async fn diff(&mut self) -> Result<()> {
-        let deployed = self.deployed().await?;
-        let (mut hosts, linked) = self.check(&deployed).await?;
+        let mut providers = mem::take(&mut self.providers);
+        let checked = async {
+            let deployed = self.deployed().await?;
+            let checked = self.check(&deployed).await?;
+            anyhow::Ok((deployed, checked))
+        };
+        let started = future::join_all(providers.iter_mut().map(Provider::start));
+        let (checked, _) = future::try_join(checked, started.map(Ok)).await?;
+        let (deployed, (mut hosts, linked)) = checked;
+        self.providers = providers;
         self.make_machines().await?;
         self.build(&mut hosts, &deployed, &linked).await?;
         let Linked { declared, mut worlds, records, builders, saves, .. } = linked;

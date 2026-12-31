@@ -157,7 +157,7 @@ The text `locket:credential/<host>` in the body of a request is replaced by the 
 
 > `r[provider.secret]` A token and the credential of a host MUST NOT be in the memory of a component, in an event, or in a message of `locket`.
 
-`locket diff` sends the requests with the method `GET`. It answers every other request itself, with the status 200 and the body of the request, so the provider continues as if the change had been made. The lines are therefore those that `locket deploy` prints. A request that depends on a value that only the vendor chooses, such as an address, contains null in `locket diff`.
+`locket diff` sends the requests with the method `GET`. It answers every other request itself, with the status 200 and the body of the request, so the provider continues as if the change had been made. The lines are therefore those that `locket deploy` prints. A request that depends on a value that only the vendor chooses, such as an address, contains null in `locket diff`. Since nothing changes, it starts all providers at once, while the configuration is evaluated, and prints their lines in the order of `locket deploy`.
 
 > `r[provider.diff]` `locket diff` MUST NOT change a resource, and MUST print each field that `locket deploy` then changes, also one that Locket sets by itself.
 

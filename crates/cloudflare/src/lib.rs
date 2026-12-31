@@ -44,6 +44,17 @@ const MANAGED: &str = "Locket deletes the records and rules of this zone that ar
 /// The DNS records of a zone by their ids.
 type Records = BTreeMap<String, Value>;
 
+/// What a zone has.
+struct Present {
+    /// The target of the zone.
+    path: String,
+    rulesets: Kind,
+    records: Records,
+    /// The declared ones of the settings.
+    settings: Value,
+    bots: Value,
+}
+
 /// Makes the zones the declared ones.
 ///
 /// # Errors
@@ -62,6 +73,9 @@ pub fn provide(Declared { zones }: &Declared, vendor: &mut Vendor) -> Result<(),
              the nameservers for its registrar"
         )));
     }
+    // Before the records are known, which can take a while.
+    let present = zones.iter().map(|(name, zone)| read(vendor, name, zone, &all));
+    let present = present.collect::<Result<Vec<_>, _>>()?;
     let of_locket = vendor.records()?;
     let of_locket = of_locket.iter().map(|record| (record, zone_of(record, zones)));
     let of_zones = zones.iter().flat_map(|(name, zone)| {
@@ -79,12 +93,38 @@ pub fn provide(Declared { zones }: &Declared, vendor: &mut Vendor) -> Result<(),
         };
         return Err(Stop::Failed(format!("the record `{}` {problem}", id(record))));
     }
-    for (name, zone) in zones {
+    for ((name, zone), present) in zones.iter().zip(present) {
         let records = records.iter().filter(|(_, zone)| *zone == Some(name));
         let records = records.map(|(record, _)| normal((*record).clone())).collect();
-        apply(vendor, name, zone, &all.present[name].target, records)?;
+        apply(vendor, name, zone, present, records)?;
     }
     Ok(())
+}
+
+/// Returns what a zone has.
+fn read(vendor: &mut Vendor, name: &str, zone: &Zone, all: &Kind) -> Result<Present, Stop> {
+    let path = all.present[name].target.clone();
+    let mut rulesets = Kind { name: "rules", present: BTreeMap::new() };
+    for ruleset in vendor.list(&format!("{path}/rulesets?per_page=50"), "/result")? {
+        if ruleset["kind"] == "zone" {
+            let target = format!("{path}/rulesets/{}", text(&ruleset, "id"));
+            let fields = vendor.get(&target)?["result"].take();
+            let name = format!("{name}/{}", text(&ruleset, "phase"));
+            rulesets.present.insert(name, Resource { target, fields });
+        }
+    }
+    let records = vendor.list(&format!("{path}/dns_records?per_page=5000"), "/result")?;
+    let records = records.into_iter().map(normal).collect();
+    let mut settings = json!({});
+    for setting in zone.settings.keys() {
+        settings[setting] =
+            vendor.get(&format!("{path}/settings/{setting}"))?["result"]["value"].take();
+    }
+    let mut bots = Value::Null;
+    if !zone.bots.is_empty() {
+        bots = vendor.get(&format!("{path}/bot_management"))?["result"].take();
+    }
+    Ok(Present { path, rulesets, records, settings, bots })
 }
 
 // r[provider.names]
@@ -93,20 +133,9 @@ fn apply(
     vendor: &mut Vendor,
     zone: &str,
     Zone { settings, bots, rules, .. }: &Zone,
-    path: &str,
+    Present { path, rulesets, records: mut present, settings: old, bots: old_bots }: Present,
     mut declared: Records,
 ) -> Result<(), Stop> {
-    let mut rulesets = Kind { name: "rules", present: BTreeMap::new() };
-    for ruleset in vendor.list(&format!("{path}/rulesets?per_page=50"), "/result")? {
-        if ruleset["kind"] == "zone" {
-            let target = format!("{path}/rulesets/{}", text(&ruleset, "id"));
-            let fields = vendor.get(&target)?["result"].take();
-            let name = format!("{zone}/{}", text(&ruleset, "phase"));
-            rulesets.present.insert(name, Resource { target, fields });
-        }
-    }
-    let records = vendor.list(&format!("{path}/dns_records?per_page=5000"), "/result")?;
-    let mut present: Records = records.into_iter().map(normal).collect();
     let mark = json!({ "name": format!("_locket.{zone}"), "type": "TXT", "content": MANAGED });
     let (mark, marked) = normal(mark);
     let is_managed = present.remove(&mark).is_some();
@@ -137,16 +166,13 @@ fn apply(
 
     let id = format!("zone/{zone}");
     for (setting, value) in settings {
-        let target = format!("{path}/settings/{setting}");
-        let present = json!({ setting: vendor.get(&target)?["result"]["value"] });
-        vendor.update(&id, &present, &json!({ setting: value }), |_| {
-            ("PATCH", target, json!({ "value": value }))
+        vendor.update(&id, &old, &json!({ setting: value }), |_| {
+            ("PATCH", format!("{path}/settings/{setting}"), json!({ "value": value }))
         })?;
     }
     if !bots.is_empty() {
         let (target, bots) = (format!("{path}/bot_management"), Value::from(bots.clone()));
-        let present = vendor.get(&target)?["result"].take();
-        vendor.update(&id, &present, &bots, |_| ("PUT", target, bots.clone()))?;
+        vendor.update(&id, &old_bots, &bots, |_| ("PUT", target, bots.clone()))?;
     }
 
     // r[provider.atomic]

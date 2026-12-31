@@ -120,6 +120,9 @@ impl Run {
             return self.run_native(&vendor(server, shows)).await;
         }
         let mut provider = self.load(server, shows).await;
+        if shows {
+            provider.start().await;
+        }
         let result = async {
             provider.run(|_| {}).await?;
             provider.run(|it| it.hosts = Some(self.hosts.clone())).await?;
