@@ -94,11 +94,15 @@ pub(crate) async fn open() -> Result<Locket<impl Log>> {
 // r[provider.first]
 pub(crate) async fn apply(shows: bool, deletes: &[String]) -> Result<Locket<impl Log>> {
     let mut locket = open().await?;
-    let Locket { key, nix, declared, providers, .. } = &mut locket;
-    let all: BTreeMap<_, nix::Provider> = nix.describe("providers").await?;
-    nix.build(None, &all.values().map(|it| &it.derivation).collect::<Vec<_>>()).await?;
-    *providers = providers::load(all, declared, key, shows, deletes).await?;
-    if locket.answers().await {
+    let Locket { key, nix, declared, .. } = &locket;
+    let load = async {
+        let all: BTreeMap<_, nix::Provider> = nix.describe("providers").await?;
+        nix.build(None, &all.values().map(|it| &it.derivation).collect::<Vec<_>>()).await?;
+        providers::load(all, declared, key, shows, deletes).await
+    };
+    let (providers, answers) = future::try_join(load, locket.answers().map(Ok)).await?;
+    locket.providers = providers;
+    if answers {
         return Ok(locket);
     }
     if !shows {
