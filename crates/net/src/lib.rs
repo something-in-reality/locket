@@ -58,7 +58,7 @@ use std::{
     time::Duration,
 };
 
-use futures::{FutureExt, StreamExt, future::join_all};
+use futures::{FutureExt, StreamExt, future::join_all, stream::FuturesUnordered};
 use iroh::{
     Endpoint, RelayConfig, RelayUrl, Watcher,
     endpoint::{
@@ -323,20 +323,35 @@ impl Net {
         Ok((to, from))
     }
 
+    /// Connects to `host` within 30 s.
+    ///
+    /// An attempt of iroh looks for the addresses of the host only at its start. Those of the host and
+    /// those of this machine can change after it, so other attempts begin beside it. The first
+    /// connection ends all of them.
     async fn connect(&self, host: PublicKey) -> io::Result<Connection> {
-        // An attempt of iroh continues for 30 s with the addresses that it has found at its start. A
-        // host whose network has just come finds others only then.
-        let connection = loop {
-            let mut addresses = self.endpoint.watch_addr();
-            let attempt = async {
-                self.use_relay_of(host).await;
-                self.endpoint.connect(host, wire::ALPN).await
-            };
-            tokio::select! {
-                connection = attempt => break connection.map_err(io::Error::other)?,
-                Ok(_) = addresses.updated() => {}
-            }
+        let attempt = async || {
+            self.use_relay_of(host).await;
+            self.endpoint.connect(host, wire::ALPN).await.map_err(io::Error::other)
         };
+        let mut attempts = FuturesUnordered::from_iter([attempt()]);
+        let mut addresses = self.endpoint.watch_addr();
+        let connection = timeout(Duration::from_secs(30), async {
+            loop {
+                let next = async {
+                    sleep(Duration::from_secs(3)).await;
+                    let _ = timeout(Duration::from_secs(7), addresses.updated()).await;
+                };
+                tokio::select! {
+                    Some(ended) = attempts.next() => {
+                        if ended.is_ok() || attempts.is_empty() {
+                            return ended;
+                        }
+                    }
+                    () = next => attempts.push(attempt()),
+                }
+            }
+        });
+        let connection = connection.await??;
         let proof = self.key.sign(&wire::proof(&connection)?);
         connection.open_uni().await?.write_all(&proof.to_bytes()).await?;
         self.note(&connection);

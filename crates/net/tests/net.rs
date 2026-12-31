@@ -11,7 +11,7 @@ use std::{
     net::Ipv4Addr,
     pin::pin,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use iroh::{
@@ -358,22 +358,38 @@ async fn a_host_does_not_append_a_configuration() {
 
 // r[host.login]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_machine_connects_again_when_its_addresses_change() {
-    let machines = Machines::new().await;
-    let host = machines.serve().await;
-    // At first, the host is found at an address that does not answer.
-    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let address = TransportAddr::Ip(silent.local_addr().unwrap());
-    let id = machines.server.public();
-    machines.addresses.set_endpoint_info(EndpointAddr::from_parts(id, [address]));
-    let holder = machines.holder().await;
-    let change = async {
-        silent.recv(&mut [0; 2048]).await.unwrap();
-        machines.find(&host.net);
-        holder.endpoint().add_external_addr("192.0.2.1:1".parse().unwrap()).await;
+async fn a_machine_finds_a_host_whose_address_changes() {
+    let finds = async |is_own_change: bool| {
+        let (machines, laptop) = (Machines::new().await, SecretKey::generate());
+        machines.deploy(&[("laptop", &laptop)]).await;
+        let host = machines.serve().await;
+        // At first, the host is found at an address that does not answer.
+        let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = TransportAddr::Ip(silent.local_addr().unwrap());
+        let id = machines.server.public();
+        machines.addresses.set_endpoint_info(EndpointAddr::from_parts(id, [address]));
+        let laptop = machines.host(&laptop).await;
+        let change = async {
+            silent.recv(&mut [0; 2048]).await.unwrap();
+            machines.find(&host.net);
+            if is_own_change {
+                laptop.endpoint().add_external_addr("192.0.2.1:1".parse().unwrap()).await;
+            }
+        };
+        let start = Instant::now();
+        let (stream, ()) = join!(laptop.stream(id, Protocol::Web), change);
+        assert!(stream.is_ok(), "{stream:?}");
+        // Another attempt can reach the host at the same time, and its connection ends.
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(*host.net.hosts().borrow(), [("laptop".parse().unwrap(), 1)].into());
+        let connections = &host.net.endpoint().metrics().socket;
+        let (opened, closed) =
+            (connections.num_conns_opened.get(), connections.num_conns_closed.get());
+        assert_eq!(opened - closed, 1);
+        start.elapsed()
     };
-    let (stream, ()) = join!(holder.stream(id, Protocol::Login), change);
-    assert!(stream.is_ok(), "{stream:?}");
+    let (own, other) = join!(finds(true), finds(false));
+    assert!(own < Duration::from_secs(9) && other < Duration::from_secs(20), "{own:?} {other:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
