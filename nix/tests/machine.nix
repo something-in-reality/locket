@@ -27,6 +27,9 @@
   system.disableInstallerTools = true;
   # The cache of the test does not sign.
   nix.settings.require-sigs = false;
-  environment.systemPackages = [ pkgs.git ];
+  environment.systemPackages = [
+    pkgs.git
+    pkgs.tcpdump
+  ];
   system.stateVersion = lib.mkDefault "27.05";
 }

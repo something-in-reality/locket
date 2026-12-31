@@ -19,11 +19,20 @@ def locket(arguments):
     return workstation.succeed(f"cd ~/locket/example && locket {arguments}", timeout=long)
 
 
+def print_network():
+    """Prints who hears whom, for a host that does not find the log host."""
+    seen = "ip -brief address; ip route; ip neighbor; ip -statistics link show eth0; cat /proc/net/igmp; ss -uapn"
+    for host, other in [(server, "192.168.1.3"), (workstation, "192.168.1.2")]:
+        command = f"(set +e; ping -c 2 -W 1 {other}; {seen}; timeout 5 tcpdump -nni eth0 -c 60) 2>&1"
+        print(host.execute(command, timeout=dt.timedelta(seconds=20))[1])
+
+
 def wait_for(line):
     """Waits until a line of `locket log` matches. If none does, prints the last ones."""
     try:
         workstation.wait_until_succeeds(f"cd ~/locket/example && locket log | grep '{line}'", timeout=long)
     except Exception:
+        print_network()
         print(workstation.execute("cd ~/locket/example && timeout 60 locket log | tail -n 40")[1])
         raise
 
