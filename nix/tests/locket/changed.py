@@ -96,7 +96,7 @@ with subtest("no DNS record changes while the address of a public host is unknow
         described["providers"] = others["legacyPackages"][platform]["providers"]
     workstation.succeed(f"cat > ~/locket/example/outputs.json <<'EOF'\n{json.dumps(outputs)}\nEOF")
     workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
-    error = workstation.fail("cd ~/locket/example && locket diff 2>&1")
+    error = workstation.fail("cd ~/locket/example && locket diff 2>&1", timeout=dt.timedelta(minutes=2))
     assert "  example.org MX mail.example.org\n" in error, error
     assert "the public host `server` has no IPv4 address yet" in error.splitlines()[-1], error
     internet.fail("test -e /tmp/cloudflare")
