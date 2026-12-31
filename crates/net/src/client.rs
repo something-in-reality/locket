@@ -17,7 +17,7 @@ use crate::{
     wire::{self, Call},
 };
 
-/// The log of another host.
+/// The log of another host. A request that has no answer waits as long as its connection lives.
 #[derive(Clone)]
 pub(crate) struct Client {
     net: Net,

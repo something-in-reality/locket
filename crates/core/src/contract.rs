@@ -5,13 +5,20 @@ use std::pin::pin;
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt as _, join};
 
-use crate::{AppendError, Batch, Digest, Encoded, Event, Key, Log, Position, Record};
+use crate::{AppendError, Batch, Digest, Encoded, Event, Key, Log, Position, Record, publish};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Stock(u32);
 
 impl Record for Stock {
     const TYPE: &'static str = "stock@1";
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Name(String);
+
+impl Record for Name {
+    const TYPE: &'static str = "name@1";
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -167,4 +174,8 @@ async fn sizes(log: impl Log) {
         text(&format!("c/{id}"), 1_000_000, &mut many);
     }
     assert_eq!(log.append(many).await, Err(AppendError::TooLarge(stock("c/8"))));
+    let position = log.read(&[], None).await.position;
+    let large = Name("x".repeat(2 << 20));
+    publish(&log, "", [("a".to_owned(), large)].into()).await;
+    assert_eq!(log.read(&[], None).await.position, position);
 }

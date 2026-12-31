@@ -151,12 +151,19 @@ impl Batch {
 }
 
 /// Makes the values of the type `T` below `prefix` equal to `values`, which are given by their ids.
+///
+/// If the log refuses them for another reason than a conflict, none of them changes.
 pub async fn publish<T: Record>(log: &impl Log, prefix: &str, values: BTreeMap<String, T>) {
     loop {
         let page = log.read(&[T::key(prefix)], None).await;
         let batch = changes(&page, &values);
-        if batch.events.is_empty() || log.append(batch).await.is_ok() {
+        if batch.events.is_empty() {
             return;
+        }
+        match log.append(batch).await {
+            Err(AppendError::Conflict) => {}
+            Err(error) => return tracing::error!("an event is not published: {error}"),
+            Ok(_) => return,
         }
     }
 }

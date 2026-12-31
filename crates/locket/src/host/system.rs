@@ -48,6 +48,9 @@ const SECRETS: &str = "/var/lib/locket/secrets";
 /// The directory with the secrets of the system that runs.
 const DECRYPTED: &str = "/run/secrets";
 
+/// The bytes that an event has of what a program has printed.
+const PRINTED: usize = 64 << 10;
+
 /// The parts of a system that only a boot replaces. The last one is that of a switch, too.
 pub(crate) const PARTS: [&str; 4] = ["kernel", "initrd", "kernel-modules", "switch-inhibitors"];
 
@@ -186,7 +189,8 @@ pub(crate) async fn switch(
         if running == Running::Switchable && tried == Some(StepKind::Switch) {
             error = Some(journal(machine, SWITCH).await);
         }
-        let observed = core::Machine { number, entry, running, tried, error: error.clone() };
+        let reason = error.as_deref().map(end);
+        let observed = core::Machine { number, entry, running, tried, error: reason };
         let published = published.filter(|event| event.decode() == Ok(Some(observed.clone())));
         let Some(published) = published else {
             let mut batch = Batch::after(page.position);
@@ -408,7 +412,7 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
                 let first = current.iter().find(|event| event.key.id() == id);
                 let failure = match first.map(Event::decode) {
                     Some(Ok(Some(failure))) => failure,
-                    _ => FailedUnit { reason: journal(machine, unit).await },
+                    _ => FailedUnit { reason: end(&journal(machine, unit).await) },
                 };
                 failures.insert(id, failure);
             }
@@ -417,6 +421,11 @@ pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log:
             published = Some(units);
         }
     }
+}
+
+/// Returns the end of what a program has printed, which an event can contain.
+fn end(printed: &str) -> String {
+    printed[printed.ceil_char_boundary(printed.len().saturating_sub(PRINTED))..].into()
 }
 
 async fn failed_units(machine: &impl Machine) -> Result<Vec<String>> {
@@ -468,6 +477,8 @@ mod tests {
     #[derive(Default)]
     struct Failing {
         units: Mutex<BTreeSet<&'static str>>,
+        /// What the journal has before the last message.
+        messages: String,
         calls: Mutex<u32>,
     }
 
@@ -477,7 +488,7 @@ mod tests {
             if program == "journalctl" {
                 let mut calls = self.calls.lock().unwrap();
                 *calls += 1;
-                return Ok(format!("message {calls}"));
+                return Ok(format!("{}message {calls}", self.messages));
             }
             let units = self.units.lock().unwrap();
             let lines = units.iter().map(|unit| format!("{unit} loaded failed failed"));
@@ -511,6 +522,22 @@ mod tests {
         async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
             Err::<DuplexStream, _>(io::ErrorKind::Unsupported.into())
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn the_reason_of_a_failure_is_the_end_of_the_journal() {
+        let store = Store::open(storage("memory:///", None).unwrap()).await.unwrap();
+        let host = "server".parse::<HostName>().unwrap();
+        let log = store.log(Author::Host(host.clone()));
+        let messages = "é".repeat(1 << 20);
+        let machine =
+            Failing { units: Mutex::new(["a.service"].into()), messages, ..Failing::default() };
+        let daemon = publish_failed(&machine, &host, &log);
+        assert!(timeout(Duration::from_secs(15), daemon).await.is_err());
+        let events = log.read(&[FailedUnit::key("")], None).await.events;
+        let reason = events[0].decode::<FailedUnit>().unwrap().unwrap().reason;
+        assert!(reason.ends_with("émessage 1") && (PRINTED - 1..=PRINTED).contains(&reason.len()));
     }
 
     // r[host.units]
