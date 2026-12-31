@@ -56,9 +56,13 @@ struct Present {
     disks: Kind,
     addresses: Kind,
     schedules: Kind,
+    /// The policy of the bucket of the log, if there are machines.
+    policy: Value,
 }
 
 const BUCKETS: &str = "storage/storage/v1/b";
+const POLICY: &str = "iam?optionsRequestedPolicyVersion=3";
+const ROLE: &str = "roles/storage.objectUser";
 
 /// Makes the resources of a project the declared ones.
 ///
@@ -81,7 +85,8 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
 
     // Without an object in its storage, the log has never been opened.
     let mut is_new = false;
-    if let Some(log) = of.log.as_ref().filter(|_| !machines.is_empty()) {
+    let is_missing = |name: &&str| !present.machines.present.contains_key(*name);
+    if let Some(log) = of.log.as_ref().filter(|_| machines.keys().any(is_missing)) {
         let objects = vendor.get(&format!("{BUCKETS}/{log}/o?maxResults=1"))?;
         is_new = objects["items"].is_null() && objects["nextPageToken"].is_null();
     }
@@ -90,10 +95,9 @@ pub fn provide(of: &Project, vendor: &mut Vendor) -> Result<(), Stop> {
     }
 
     // r[provider.first] The log answers only when its host has a machine.
-    let (first, others): (BTreeMap<_, _>, BTreeMap<_, _>) =
-        machines.iter().partition(|(name, (host, _))| {
-            of.log_hosts.contains(host) && !present.machines.present.contains_key(**name)
-        });
+    let (first, others): (BTreeMap<_, _>, BTreeMap<_, _>) = machines
+        .iter()
+        .partition(|(name, (host, _))| of.log_hosts.contains(host) && is_missing(name));
     if first.is_empty() {
         vendor.hosts()?;
     }
@@ -179,6 +183,10 @@ fn present(vendor: &mut Vendor, of: &Project) -> Result<Present, Stop> {
         disks: all("disk", "disks", "sizeGb,resourcePolicies")?,
         addresses: all("address", "addresses", "address,status")?,
         schedules: all("schedule", "resourcePolicies", "snapshotSchedulePolicy")?,
+        policy: match of.log.as_ref().filter(|_| !of.machines.is_empty()) {
+            Some(log) => vendor.get(&format!("{BUCKETS}/{log}/{POLICY}"))?,
+            None => Value::Null,
+        },
     })
 }
 
@@ -203,7 +211,16 @@ fn apply_storage(vendor: &mut Vendor, of: &Project, present: &Present) -> Result
     // The machines use the storage as this service account, and need no key.
     let accounts = format!("iam/v1/projects/{}/serviceAccounts", of.id);
     let email = email(of);
-    if !of.machines.is_empty() && vendor.get(&format!("{accounts}/{email}"))?.is_null() {
+    let (member, has_machines) = (format!("serviceAccount:{email}"), !of.machines.is_empty());
+    // An account that has been deleted is not a member under its own name:
+    // https://docs.cloud.google.com/iam/docs/reference/rest/v1/Policy
+    let mut bindings = present.policy["bindings"].as_array().into_iter().flatten();
+    let is_permitted = bindings.any(|it| {
+        it["role"] == ROLE
+            && it["members"].as_array().is_some_and(|all| all.contains(&json!(member)))
+    });
+    let is_new = has_machines && !is_permitted;
+    if is_new && vendor.get(&format!("{accounts}/{email}"))?.is_null() {
         let body = json!({ "accountId": "locket" });
         vendor.change("+ service-account/locket".into(), ("POST", &accounts, body))?;
     }
@@ -215,10 +232,7 @@ fn apply_storage(vendor: &mut Vendor, of: &Project, present: &Present) -> Result
         bucket.entry("iamConfiguration").or_insert(access);
     }
     apply_bucket(vendor, of, present, name, bucket)?;
-    if of.machines.is_empty() {
-        return Ok(());
-    }
-    permit(vendor, name, &format!("serviceAccount:{email}"))
+    if is_new { permit(vendor, name, &member) } else { Ok(()) }
 }
 
 /// Makes the machine `name` of a host and what belongs to it the declared ones.
@@ -346,19 +360,13 @@ fn email(of: &Project) -> String {
 
 /// Permits `member` to read and write the objects of a bucket, whose other members remain.
 fn permit(vendor: &mut Vendor, bucket: &str, member: &str) -> Result<(), Stop> {
-    let role = "roles/storage.objectUser";
-    let path = format!("{BUCKETS}/{bucket}/iam");
     // Its `etag` makes a change in between an error.
-    let mut policy = vendor.get(&format!("{path}?optionsRequestedPolicyVersion=3"))?;
+    let mut policy = vendor.get(&format!("{BUCKETS}/{bucket}/{POLICY}"))?;
     let mut bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
-    let has_member =
-        |it: &Value| it["members"].as_array().is_some_and(|all| all.iter().any(|it| it == member));
-    if !bindings.iter().any(|it| it["role"] == role && has_member(it)) {
-        bindings.push(json!({ "role": role, "members": [member] }));
-        policy["bindings"] = bindings.into();
-        vendor.change(format!("+ access/{bucket}  {member}"), ("PUT", &path, policy))?;
-    }
-    Ok(())
+    bindings.push(json!({ "role": ROLE, "members": [member] }));
+    policy["bindings"] = bindings.into();
+    let path = format!("{BUCKETS}/{bucket}/iam");
+    vendor.change(format!("+ access/{bucket}  {member}"), ("PUT", &path, policy)).map(drop)
 }
 
 /// Gives a machine the tag of its firewall rule.

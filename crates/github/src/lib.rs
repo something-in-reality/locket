@@ -76,7 +76,9 @@ pub fn provide(declared: &Declared, vendor: &mut Vendor) -> Result<(), Stop> {
         for mut fields in vendor.list(&all, "")? {
             let name = lower(fields["full_name"].as_str().unwrap_or_default());
             let target = format!("api/repos/{name}");
-            if repositories.contains_key(&name) {
+            // The list has no `allow_squash_merge`, for example.
+            let declared = repositories.get(&name).into_iter().flat_map(|(_, all)| all.keys());
+            if declared.into_iter().any(|field| fields.get(field).is_none()) {
                 fields = vendor.get(&target)?;
             }
             present.insert(name, Resource { target, fields });

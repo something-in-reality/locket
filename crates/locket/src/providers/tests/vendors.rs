@@ -32,6 +32,8 @@ struct State {
     resources: BTreeMap<String, Value>,
     /// Whether Compute Engine still makes a change.
     is_busy: bool,
+    /// The paths of the requests since the last look.
+    asked: Vec<String>,
     /// Decides which requests fail.
     faults: Option<StdRng>,
     /// The new paths of the renamed repositories, by the old ones.
@@ -66,6 +68,7 @@ impl Outside for Server {
             _ => {
                 let query = head.uri.query().unwrap_or_default();
                 let path = head.uri.path().trim_start_matches('/');
+                state.asked.push(path.to_owned());
                 let answer = match head.uri.host().unwrap() {
                     "api.cloudflare.com" => state.cloudflare(head.method.as_str(), path, body),
                     "api.github.com" => state.github(head.method.as_str(), path, query, body),
@@ -183,6 +186,11 @@ impl Server {
     pub(super) fn fail(&self, faults: Option<StdRng>) {
         let mut state = self.0.lock().unwrap();
         (state.is_busy, state.faults) = (false, faults);
+    }
+
+    /// Returns the paths of the requests since the last call.
+    pub(super) fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap().asked)
     }
 
     /// Deletes a machine without its disk, as a user does.
@@ -409,8 +417,14 @@ impl State {
                 }
                 Some(all.into())
             }
-            ("GET", ["orgs", owner, "repos"]) => Some(self.below(&format!("repos/{owner}")).into()),
-            ("GET", ["user", "repos"]) => Some(self.below("repos/alice").into()),
+            ("GET", ["orgs" | "user", .., "repos"]) => {
+                let owner = if segments[0] == "orgs" { segments[1] } else { "alice" };
+                let mut all = self.below(&format!("repos/{owner}"));
+                for repository in &mut all {
+                    repository.as_object_mut().unwrap().remove("allow_squash_merge");
+                }
+                Some(all.into())
+            }
             ("GET", _) => self.resources.get(path.trim_start_matches("repositories/")).cloned(),
             ("POST", ["orgs", _, "repos"] | ["user", "repos"]) => {
                 let owner = if segments[0] == "orgs" { segments[1] } else { "alice" };

@@ -567,6 +567,13 @@ async fn what_is_not_declared_does_not_change() {
     let mut new = notes;
     new["description"] = "New".into();
     assert_eq!(server.get("repos/alice/notes"), new);
+    // The list has these fields, and lacks the next one.
+    server.asked();
+    run.run(&server, true).await.1.unwrap();
+    assert!(server.asked().iter().all(|path| !path.starts_with("repos/")));
+    run.resources["repositories"]["alice/notes"]["allow_squash_merge"] = false.into();
+    let line = "~ repository/alice/notes  allow_squash_merge null -> false";
+    assert_eq!(run.deploy(&server).await, [line]);
 
     // Neither the settings, the rules nor `proxied` are declared.
     let server = Server::default();
@@ -669,6 +676,20 @@ async fn a_machine_is_deleted_by_name() {
     let disk = server.get("zones/us-central1-a/disks/server");
     assert_eq!(machine["networkInterfaces"][0]["accessConfigs"][0]["natIP"], "203.0.113.7");
     assert!(disk["resourcePolicies"][0].as_str().unwrap().ends_with("/resourcePolicies/server"));
+
+    // The policy names the account, and the machine is there.
+    server.asked();
+    run.run(&server, true).await.1.unwrap();
+    let is_needless = |path: &String| path.contains("/serviceAccounts/") || path.ends_with("/o");
+    assert!(!server.asked().iter().any(is_needless));
+    let policy = "storage/v1/b/log/iam";
+    let account = "serviceAccount:locket@example.iam.gserviceaccount.com";
+    assert_eq!(server.get(policy)["bindings"][0]["members"], json!([account]));
+    server.remove(&format!("v1/projects/example/serviceAccounts/{}", &account[15..]));
+    let bindings = json!([{ "role": "roles/storage.objectUser",
+        "members": [format!("deleted:{account}?uid=1")] }]);
+    server.insert(policy, json!({ "etag": "CAE=", "bindings": bindings }));
+    assert_eq!(run.deploy_briefly(&server).await, ["+ service-account/locket", "+ access/log"]);
 
     let mut larger = project(zone, "small", 30, &["server"]);
     larger["machines"]["server"]["snapshots"] = 0.into();
