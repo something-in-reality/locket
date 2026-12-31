@@ -16,12 +16,12 @@
 //! use locket_net::Net;
 //! use locket_web::Web;
 //!
-//! async fn run(net: &Net, credential: Credential, log: &impl Log) -> std::io::Result<()> {
+//! async fn run(net: &Net, credential: Credential, log: &impl Log) {
 //!     let respond = async |app: AppName, _: Request<Bytes>| {
 //!         Some(Response::new(format!("I am {app}").into()))
 //!     };
 //!     let web = Web::new(net, credential, move |app, request| respond(app, request)).await;
-//!     Arc::new(web).serve(log).await
+//!     Arc::new(web).serve(log).await;
 //! }
 //! ```
 
@@ -32,7 +32,7 @@ mod routes;
 #[cfg(test)]
 mod tests;
 
-use std::{io, sync::Arc};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use derive_more::Debug;
@@ -92,16 +92,10 @@ impl Web {
     }
 
     /// Answers visitors as the configuration declares, and publishes the addresses of this host
-    /// while it is public.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a port can't be bound.
-    pub async fn serve(self: Arc<Self>, log: &impl Log) -> io::Result<()> {
-        tokio::select! {
-            result = self.listen(tokio::net::TcpListener::bind, certificates::lets_encrypt) => result,
-            () = self.publish_address(log) => Ok(()),
-        }
+    /// while it is public. Does not return.
+    pub async fn serve(self: Arc<Self>, log: &impl Log) {
+        let listen = self.listen(proxy::bind, certificates::lets_encrypt);
+        tokio::join!(listen, self.publish_address(log));
     }
 
     /// Returns whether the host accepts connections from outside the locket.

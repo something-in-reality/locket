@@ -147,9 +147,7 @@ async fn follow<L: Log + Clone + 'static>(
     threads.spawn(async move {
         let web = Arc::new(Web::new(&on_web, requests, respond).await);
         let _ = WEB.set((Handle::current(), Arc::clone(&web)));
-        if let Err(error) = web.serve(&durable).await {
-            tracing::error!("web requests are not answered: {error}");
-        }
+        web.serve(&durable).await;
     });
     let (follower, durable) = (net.clone(), log.clone());
     tokio::select! {

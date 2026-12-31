@@ -1,9 +1,17 @@
 //! The connections of visitors and of other hosts, and the choice of the app.
 
-use std::{convert::Infallible, fmt::Display, io, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    fmt::Display,
+    future::pending,
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+    time::Duration,
+};
 
 use bytes::Bytes;
-use futures::{FutureExt, future::OptionFuture};
+use futures::FutureExt;
 use http::{HeaderMap, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Either, Full, Limited};
 use hyper::{body::Incoming, client, server::conn::http1, service::service_fn};
@@ -13,7 +21,7 @@ use locket_net::{Protocol, RELAY, Stream};
 use rustls_acme::AcmeConfig;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpSocket, TcpStream},
     time::{sleep, timeout},
 };
 
@@ -37,31 +45,70 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// The time after which the connection of a visitor ends.
 const LIFETIME: Duration = Duration::from_mins(5);
 
+/// Returns a listener. The one at all addresses can be beside the one at the loopback address, which
+/// receives what is sent to that address.
+///
+/// A child process has a copy of each listener until its program begins, so the port of one that is
+/// closed can still be in use. This does not prevent another one either.
+pub(crate) async fn bind((address, port): (IpAddr, u16)) -> io::Result<TcpListener> {
+    let socket = if address.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }?;
+    socket.set_reuseaddr(true)?;
+    socket.set_reuseport(true)?;
+    socket.bind((address, port).into())?;
+    socket.listen(1024)
+}
+
+/// Tries to listen at a port until it succeeds. Another program can have the port.
+async fn until<T, F>(port: u16, attempt: impl Fn() -> F) -> T
+where
+    F: Future<Output = io::Result<T>>,
+{
+    loop {
+        match attempt().await {
+            Ok(listener) => return listener,
+            Err(error) => tracing::error!("nothing is answered at port {port}: {error}"),
+        }
+        sleep(Duration::from_secs(5)).await;
+    }
+}
+
 impl Web {
     // r[address.public]
-    /// Serves HTTP at the loopback address. While the host is public, it serves HTTP and HTTPS at
-    /// all addresses, orders certificates, and runs a relay. `bind` returns a listener at an
-    /// address and a port.
+    /// Serves HTTP at the loopback address. While the host is public, it also serves HTTP and HTTPS at
+    /// all addresses, orders certificates, and runs a relay. It does not return.
+    ///
+    /// `bind` returns a listener at an address and a port.
     pub(crate) async fn listen<B: Future<Output = io::Result<TcpListener>>>(
         self: &Arc<Self>,
-        bind: impl Fn((&'static str, u16)) -> B,
+        bind: impl Fn((IpAddr, u16)) -> B,
         order: impl Fn(&str) -> AcmeConfig<io::Error>,
-    ) -> io::Result<()> {
-        let mut state = self.state.clone();
-        loop {
-            let is_public = self.is_public(&state.borrow_and_update());
-            let address = if is_public { "::" } else { "127.0.0.1" };
-            let bind = |port| bind((address, port));
-            let plain = bind(80).await?;
-            let secure = if is_public { Some(bind(443).await?) } else { None };
-            let _relay = if is_public { Some(self.relay(bind(RELAY).await?).await?) } else { None };
-            tokio::select! {
-                () = self.accept(plain, false) => {}
-                Some(()) = OptionFuture::from(secure.map(|it| self.accept(it, true))) => {}
-                () = self.obtain_certificates(&order), if is_public => {}
-                _ = state.wait_for(|state| self.is_public(state) != is_public) => {}
+    ) {
+        let programs = async {
+            let listener = until(80, || bind((Ipv4Addr::LOCALHOST.into(), 80))).await;
+            self.accept(listener, false).await;
+        };
+        let visitors = || async {
+            let bind = |port| bind((Ipv6Addr::UNSPECIFIED.into(), port));
+            let plain = async { self.accept(until(80, || bind(80)).await, false).await };
+            let secure = async { self.accept(until(443, || bind(443)).await, true).await };
+            let relay = async {
+                let relay = || async { self.relay(bind(RELAY).await?).await };
+                let _relay = until(RELAY, relay).await;
+                pending::<()>().await;
+            };
+            tokio::join!(plain, secure, relay, self.obtain_certificates(&order));
+        };
+        let public = async {
+            let mut state = self.state.clone();
+            loop {
+                drop(state.wait_for(|state| self.is_public(state)).await);
+                tokio::select! {
+                    () = visitors() => {}
+                    _ = state.wait_for(|state| !self.is_public(state)) => {}
+                }
             }
-        }
+        };
+        tokio::join!(programs, public);
     }
 
     async fn accept(self: &Arc<Self>, listener: TcpListener, is_secure: bool) {

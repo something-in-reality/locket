@@ -3,8 +3,10 @@
 use std::{
     collections::BTreeMap,
     fs,
-    future::{Ready, ready},
+    future::Ready,
+    io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    os::fd::AsFd,
     path::Path,
     process::Stdio,
     sync::Mutex,
@@ -209,7 +211,7 @@ fn listen(web: Arc<Web>) -> (AbortOnDropHandle<()>, UnboundedReceiver<(u16, Sock
             Ok(listener)
         }
     };
-    let task = async move { web.listen(bind, certificates::lets_encrypt).await.unwrap() };
+    let task = async move { web.listen(bind, certificates::lets_encrypt).await };
     (AbortOnDropHandle::new(tokio::spawn(task)), listeners)
 }
 
@@ -360,24 +362,111 @@ async fn only_a_public_host_listens_at_all_addresses() {
     let locket = Locket::new(&[], &[]).await;
     let server = locket.host("server").await;
     let (_task, mut listeners) = listen(server.web.clone());
+    let mut next =
+        async || timeout(Duration::from_secs(10), listeners.recv()).await.unwrap().unwrap();
+    let (_, own) = next().await;
+    assert_eq!(own.ip(), Ipv4Addr::LOCALHOST);
+    let mut public = async || {
+        let ports = [next().await, next().await, next().await];
+        assert!(ports.iter().all(|(_, address)| address.ip() == Ipv6Addr::UNSPECIFIED));
+        assert_eq!(ports.map(|(asked, _)| asked), [80, 443, RELAY]);
+        ports.map(|(_, address)| address.port())
+    };
+    let is_open = async |port| TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.is_ok();
     // The host becomes private, and then public again.
-    for (number, is_public) in [(1, true), (2, false), (3, true)] {
-        if number > 1 {
-            let public = is_public.then(|| "server".parse().unwrap()).into_iter().collect();
-            locket.deploy(number, &Declared { public, ..Declared::default() }).await;
+    let first = public().await;
+    locket.deploy(2, &Declared::default()).await;
+    for port in first {
+        let closes = async { while is_open(port).await {} };
+        timeout(Duration::from_secs(10), closes).await.unwrap();
+    }
+    TcpStream::connect(own).await.unwrap();
+    let declared = Declared { public: ["server".parse().unwrap()].into(), ..Declared::default() };
+    locket.deploy(3, &declared).await;
+    for port in public().await {
+        assert!(is_open(port).await);
+    }
+    TcpStream::connect(own).await.unwrap();
+    assert!(timeout(Duration::from_millis(200), next()).await.is_err());
+}
+
+/// Returns free ports in place of 80, 443 and that of the relay.
+async fn free_ports() -> BTreeMap<u16, u16> {
+    let free = async || TcpListener::bind("[::]:0").await.unwrap().local_addr().unwrap().port();
+    [(80, free().await), (443, free().await), (RELAY, free().await)].into()
+}
+
+/// Runs `web` as a host does, at these ports. `keep` receives each listener.
+fn listen_at(
+    web: Arc<Web>,
+    ports: BTreeMap<u16, u16>,
+    keep: impl Fn(&TcpListener) + Send + Sync + 'static,
+) -> AbortOnDropHandle<()> {
+    let keep = Arc::new(keep);
+    let bind = move |(address, port)| {
+        let (port, keep) = (ports[&port], keep.clone());
+        async move { proxy::bind((address, port)).await.inspect(|listener| keep(listener)) }
+    };
+    let task = async move { web.listen(bind, certificates::lets_encrypt).await };
+    AbortOnDropHandle::new(tokio::spawn(task))
+}
+
+/// Returns whether a visitor gets a response within `limit`, by HTTP.
+async fn responds(address: (IpAddr, u16), limit: u64) -> bool {
+    let visit = async {
+        loop {
+            if let Ok(mut stream) = TcpStream::connect(address).await
+                && stream.write_all(b"GET / HTTP/1.1\r\nHost: none\r\n\r\n").await.is_ok()
+                && stream.read_u8().await.is_ok()
+            {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
         }
-        let (ports, address, own) = if is_public {
-            (&[80, 443, RELAY][..], IpAddr::from(Ipv6Addr::UNSPECIFIED), "::1")
-        } else {
-            (&[80][..], Ipv4Addr::LOCALHOST.into(), "127.0.0.1")
-        };
-        for port in ports {
-            let next = timeout(Duration::from_secs(10), listeners.recv()).await;
-            let (asked, listener) = next.unwrap().unwrap();
-            assert_eq!((asked, listener.ip()), (*port, address));
-            TcpStream::connect((own, listener.port())).await.unwrap();
-        }
-        assert!(timeout(Duration::from_millis(200), listeners.recv()).await.is_err());
+    };
+    timeout(Duration::from_secs(limit), visit).await.is_ok()
+}
+
+// r[address.public]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_answers_at_once_whenever_it_becomes_public_or_private() {
+    let locket = Locket::new(&[], &[]).await;
+    let server = locket.host("server").await;
+    // A program that the daemon starts has a copy of each listener until it begins.
+    let copies = Arc::new(Mutex::new(Vec::new()));
+    let of_program = copies.clone();
+    let copy = move |listener: &TcpListener| {
+        of_program.lock().unwrap().push(listener.as_fd().try_clone_to_owned().unwrap());
+    };
+    let ports = free_ports().await;
+    let _task = listen_at(server.web.clone(), ports.clone(), copy);
+    for number in 2..8 {
+        let is_public = number % 2 == 1;
+        let public = is_public.then(|| "server".parse().unwrap()).into_iter().collect();
+        locket.deploy(number, &Declared { public, ..Declared::default() }).await;
+        sleep(Duration::from_millis(200)).await;
+        copies.lock().unwrap().clear();
+        assert!(responds((Ipv4Addr::LOCALHOST.into(), ports[&80]), 2).await, "{number}");
+        let visitor = (Ipv6Addr::LOCALHOST.into(), ports[&80]);
+        assert_eq!(responds(visitor, 2).await, is_public, "{number}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_of_another_program_is_used_once_it_is_free() {
+    let locket = Locket::new(&[], &[]).await;
+    let server = locket.host("server").await;
+    let ports = free_ports().await;
+    let other = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, ports[&80])).unwrap();
+    let _task = listen_at(server.web.clone(), ports.clone(), |_| {});
+    sleep(Duration::from_secs(1)).await;
+    // The other ports do not depend on it.
+    for port in [ports[&443], ports[&RELAY]] {
+        TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.unwrap();
+    }
+    drop(other);
+    for address in [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()] {
+        assert!(responds((address, ports[&80]), 10).await, "{address}");
     }
 }
 
@@ -520,7 +609,16 @@ async fn a_certificate_is_obtained_and_renewed() {
     let (order, _pebble) = pebble(directory.path(), to_http.port(), to_https.port()).await;
     // The host asks for them in this order, from the last to the first.
     let listeners = Mutex::new(vec![relay, https, http]);
-    let bind = move |_| ready(Ok(listeners.lock().unwrap().pop().unwrap()));
+    let bind = move |(address, _): (IpAddr, u16)| {
+        let of_visitors = address.is_unspecified();
+        let listener = of_visitors.then(|| listeners.lock().unwrap().pop().unwrap());
+        async move {
+            match listener {
+                Some(listener) => Ok(listener),
+                None => TcpListener::bind((address, 0)).await,
+            }
+        }
+    };
     let _task = AbortOnDropHandle::new(tokio::spawn(async move { web.listen(bind, order).await }));
 
     // The certificate is new if it differs, so its issuer does not matter.
