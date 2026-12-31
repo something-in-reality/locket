@@ -226,6 +226,20 @@ impl Nix {
         Ok((archives, cached.into_iter().collect()))
     }
 
+    /// Returns the targets of those of the links `names` that a store path has.
+    pub(crate) async fn links(
+        &self,
+        builder: &Builder,
+        path: &Path,
+        names: &[&str],
+    ) -> Result<Vec<PathBuf>> {
+        let mut list = self.command("nix", builder);
+        let list = list.args(["store", "ls", "--json", "--recursive"]).arg(path);
+        let list = serde_json::from_str::<Value>(&output(list, empty()).await?)?;
+        let targets = names.iter().filter_map(|name| list["entries"][name]["target"].as_str());
+        Ok(targets.map(PathBuf::from).collect())
+    }
+
     /// Starts a process that writes the archive of a store path.
     pub(crate) fn export(&self, builder: &Builder, path: &Path) -> Result<Child> {
         let mut export = self.command("nix-store", builder);

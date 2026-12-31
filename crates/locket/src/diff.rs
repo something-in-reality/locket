@@ -2,29 +2,30 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::pending,
-    io,
+    path::PathBuf,
 };
 
-use anyhow::{Result, anyhow, bail, ensure};
-use http::{Request, Response};
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
-use locket_core::{
-    App, AppName, AppendError, Argument, Author, Batch, Command, Configuration, Declared, Digest,
-    Encoded, Entry, Event, Failed, HostName, Log, Machine, Output, Record, Running, Saved,
-    SecretKey, Signed, Step, StepKind, System,
-};
-use locket_log::{Local, Store, storage};
-use locket_runtime::{Body, Outside, Runtime, World, begin};
+use locket_core::{App, Digest, Event, Saved, System};
+use locket_runtime::World;
 
-use crate::{host::PARTS, nix::short};
+use crate::nix::short;
 
 /// The parts of a host or an app, which are compared by name. The one without a name is the
 /// component.
 type Parts = BTreeMap<String, String>;
 
+/// Returns what changes on a host, and whether it restarts. `boot` contains the paths of the new
+/// system that only a boot replaces.
+pub(crate) fn host(old: &System, new: &System, boot: &[PathBuf]) -> String {
+    // The old system references each of its own, and need not be in a store that this machine reaches.
+    let known = old.archives.iter().map(|it| &it.path).chain(&old.cached);
+    let restarts = boot.iter().any(|path| known.clone().all(|known| !path.starts_with(known)));
+    changes(&services(old), &services(new)) + if restarts { "; restarts" } else { "" }
+}
+
 /// Returns the services and the secrets of a host.
-pub(crate) fn host(system: &System) -> Parts {
+fn services(system: &System) -> Parts {
     let archives = system.archives.iter().filter_map(|archive| {
         // `<hash>-unit-stalwart.service`
         let name = archive.path.file_name()?.to_str()?;
@@ -35,8 +36,14 @@ pub(crate) fn host(system: &System) -> Parts {
     archives.chain(secrets.map(|(name, it)| (format!("secret `{name}`"), it.to_string()))).collect()
 }
 
+/// Returns what changes in an app.
+pub(crate) fn app(old: &App, new: &App, worlds: &BTreeMap<Digest, World>) -> String {
+    let [old, new] = [old, new].map(|app| arguments(app, worlds));
+    changes(&old, &new)
+}
+
 /// Returns the component, the hosts, the event types and the arguments of an app.
-pub(crate) fn app(app: &App, worlds: &BTreeMap<Digest, World>) -> Parts {
+fn arguments(app: &App, worlds: &BTreeMap<Digest, World>) -> Parts {
     let types = worlds.get(&app.component).into_iter().flat_map(|world| world.handles.keys());
     let types = types.map(|ty| format!("handles `{}`", ty.strip_suffix("@1").unwrap_or(ty)));
     let hosts = app.hosts.iter().map(|host| format!("on {host}"));
@@ -50,22 +57,20 @@ pub(crate) fn app(app: &App, worlds: &BTreeMap<Digest, World>) -> Parts {
 pub(crate) fn lines<N: Ord + ToString, T: PartialEq>(
     old: &BTreeMap<N, T>,
     new: &BTreeMap<N, T>,
-    parts: impl Fn(&T) -> Parts,
+    changes: impl Fn(&N, &T, &T) -> String,
 ) -> Vec<String> {
     let names: BTreeSet<_> = old.keys().chain(new.keys()).collect();
-    let line = |name: &N| match (name.to_string(), old.get(name), new.get(name)) {
-        (name, None, _) => Some(format!("+ {name}")),
-        (name, _, None) => Some(format!("- {name}")),
-        (name, Some(old), Some(new)) => (old != new).then(|| {
-            let changes = changes(&parts(old), &parts(new)).join(", ");
-            let changes = if changes.is_empty() { "packages or files" } else { &changes };
-            format!("~ {name:<12} {changes}")
-        }),
+    let line = |name: &N| match (old.get(name), new.get(name)) {
+        (None, _) => Some(format!("+ {}", name.to_string())),
+        (_, None) => Some(format!("- {}", name.to_string())),
+        (Some(old), Some(new)) => {
+            (old != new).then(|| format!("~ {:<12} {}", name.to_string(), changes(name, old, new)))
+        }
     };
     names.into_iter().filter_map(line).collect()
 }
 
-fn changes(old: &Parts, new: &Parts) -> Vec<String> {
+fn changes(old: &Parts, new: &Parts) -> String {
     let changed = new.iter().filter_map(|(name, value)| match old.get(name) {
         None => Some(format!("now also {name}")),
         Some(old) if old == value => None,
@@ -73,7 +78,8 @@ fn changes(old: &Parts, new: &Parts) -> Vec<String> {
         Some(_) => Some(name.clone()),
     });
     let removed = old.keys().filter(|name| !new.contains_key(*name));
-    changed.chain(removed.map(|name| format!("no longer {name}"))).collect()
+    let all = changed.chain(removed.map(|name| format!("no longer {name}"))).collect::<Vec<_>>();
+    if all.is_empty() { "packages or files".into() } else { all.join(", ") }
 }
 
 /// Returns a line for each of the ids whose value `saved` is older than a day or missing.
@@ -91,105 +97,9 @@ pub(crate) fn unsaved(ids: &[String], saved: &[Event], now: Timestamp) -> Vec<St
     ids.iter().filter_map(line).collect()
 }
 
-/// Returns the name of this process as a host.
-pub(crate) fn this() -> HostName {
-    "locket".parse().expect("this is a valid name")
-}
-
-/// Loads an app in this process, on a log in memory that contains `events`.
-///
-/// `key` decrypts the tokens of its accounts.
-pub(crate) async fn load<O: Outside>(
-    name: &AppName,
-    component: &[u8],
-    arguments: BTreeMap<String, Argument>,
-    events: Vec<Event>,
-    key: SecretKey,
-    outside: O,
-) -> Result<(Local, locket_runtime::App<Local, O>)> {
-    let store = Store::open(storage("memory:///", None)?).await?;
-    let log = store.log(Author::Host(this()));
-    let world = World::of(component).map_err(|error| anyhow!("`{name}`: {error}"))?;
-    let app = App { hosts: [this()].into(), component: log.store(component).await?, arguments };
-    let mut batch = Batch::after(log.read(&[], None).await.position);
-    batch.events.extend(events.into_iter().map(|event| (event.key, event.value)));
-    let apps = [(name.clone(), app.clone())].into();
-    begin(&log, &mut batch, &apps, &[(app.component, world)].into()).await;
-    let declared = Encoded::new(&Declared { apps, ..Declared::default() });
-    let next = Configuration { number: 1, hosts: BTreeMap::new(), declared, commit: String::new() };
-    batch.publish("", Some(&Signed::new(&next, &key)));
-    store.log(Author::Locket).append(batch).await?;
-    let next = log.read(&[Signed::<Configuration>::key("")], None).await.events;
-    let runtime = Runtime::new(this(), key, log.clone(), outside);
-    let app = runtime.load(name.clone(), &app, &next[0]).await;
-    Ok((log, app.map_err(|error| anyhow!("`{name}`: {error:#}"))?))
-}
-
-/// Returns the steps of a host to a system that it does not have, if each one succeeds.
-///
-/// An app that runs on `log` decides them. `is_same` returns whether the system that the host runs
-/// has the same part.
-pub(crate) async fn steps(
-    log: &impl Log,
-    host: &HostName,
-    is_same: impl Fn(&str) -> bool,
-) -> Result<Vec<&'static str>> {
-    let running = |is_ready, ready| if is_ready { ready } else { Running::NeedsReboot };
-    let (mut steps, mut tried, mut entry) = (Vec::new(), None, Entry::Missing);
-    let mut runs = running(is_same(PARTS[3]), Running::Switchable);
-    loop {
-        let mut batch = Batch::after(log.read(&[], None).await.position);
-        batch.publish(host, Some(&Machine { number: 1, entry, running: runs, tried, error: None }));
-        let position = match log.append(batch).await {
-            Err(AppendError::Conflict) => continue,
-            appended => appended?,
-        };
-        let page = log.read(&[Step::key(host), Failed::key("")], Some(position)).await;
-        if let Some(Failed { reason }) = page.events.iter().find_map(|it| it.decode().ok()?) {
-            bail!("the app that decides the steps of the hosts has failed: {reason}");
-        }
-        let Some(Step { kind, .. }) = page.events.iter().find_map(|it| it.decode().ok()?) else {
-            return Ok(steps);
-        };
-        let step;
-        (step, entry, runs) = match kind {
-            StepKind::Copy => ("copy", Entry::Stored, runs),
-            StepKind::Boot => ("boot", Entry::Next, runs),
-            StepKind::Switch => {
-                ("switch", entry, running(PARTS.into_iter().all(&is_same), Running::Wanted))
-            }
-            StepKind::Reboot => ("reboot", entry, Running::Wanted),
-        };
-        ensure!(!steps.contains(&step), "the step `{step}` of host `{host}` does not end");
-        steps.push(step);
-        tried = Some(kind);
-    }
-}
-
-/// Has no network and no programs.
-pub(crate) struct Nothing;
-
-impl Outside for Nothing {
-    async fn send(&self, _: Request<Body>) -> io::Result<Response<Body>> {
-        pending().await
-    }
-
-    async fn run(&self, _: Command) -> Output {
-        pending().await
-    }
-
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-
-    fn seed(&self) -> [u8; 32] {
-        [0; 32]
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use locket_core::{Archive, Author, Encoded, Position, SecretKey};
+    use locket_core::{Archive, Author, Encoded, Position, Record, SecretKey};
 
     use super::*;
 
@@ -206,7 +116,8 @@ mod tests {
         let [old, new] = [[("a", 1), ("b", 1), ("c", 1)], [("b", 1), ("c", 2), ("d", 1)]]
             .map(|apps| apps.map(|(name, version)| (name.to_owned(), version)).into())
             .map(|apps: BTreeMap<String, i32>| (apps, [old.clone(), new.clone()]));
-        let lines = lines(&old.0, &new.0, |version| old.1[usize::from(*version == 2)].clone());
+        let [before, after] = &old.1;
+        let lines = lines(&old.0, &new.0, |_, _, _| changes(before, after));
         assert_eq!(
             lines,
             [
@@ -238,28 +149,33 @@ mod tests {
     }
 
     #[test]
-    fn a_host_changes_with_its_services() {
-        let system = |hash: &str, units: &[&str]| System {
+    fn a_line_names_the_services_and_whether_the_host_restarts() {
+        let path = |name: &str| PathBuf::from(format!("/nix/store/{name}"));
+        // The public cache has the kernel.
+        let system = |id: &str, names: &[&str]| System {
             id: SecretKey::from_bytes(&[1; 32]).public(),
-            path: format!("/nix/store/{hash}-nixos").into(),
-            cached: Vec::new(),
-            archives: units
+            path: path(id),
+            cached: vec![path("1-linux")],
+            archives: names
                 .iter()
-                .map(|unit| Archive {
-                    path: format!("/nix/store/{unit}").into(),
-                    contents: [0; 32].into(),
-                })
+                .map(|name| Archive { path: path(name), contents: [0; 32].into() })
                 .collect(),
             secrets: BTreeMap::new(),
         };
-        let line = |old, new| {
+        let line = |old, new, boot: &[&str]| {
             let [old, new] = [old, new].map(|system| [("server", system)].into());
-            lines(&old, &new, host)
+            let boot = boot.iter().map(|name| path(name)).collect::<Vec<_>>();
+            lines(&old, &new, |_, old, new| host(old, new, &boot))
         };
-        let old = system("1", &["1-unit-mail.service", "1-unit-dbus.service", "1-etc"]);
-        let new = system("2", &["2-unit-mail.service", "1-unit-dbus.service", "2-etc"]);
-        assert_eq!(line(old.clone(), new), ["~ server       mail"]);
-        assert_eq!(line(system("1", &[]), system("2", &[])), ["~ server       packages or files"]);
-        assert_eq!(line(old.clone(), old), [""; 0]);
+        let old = system("1", &["1-unit-mail.service", "1-unit-dbus.service", "1-initrd"]);
+        let new = system("2", &["2-unit-mail.service", "1-unit-dbus.service", "1-initrd"]);
+        let same = ["1-linux/Image", "1-initrd/initrd"];
+        assert_eq!(line(old.clone(), new.clone(), &same), ["~ server       mail"]);
+        for boot in [["2-linux/Image", "1-initrd/initrd"], ["1-linux/Image", "2-initrd/initrd"]] {
+            assert_eq!(line(old.clone(), new.clone(), &boot), ["~ server       mail; restarts"]);
+        }
+        let [one, two] = ["1", "2"].map(|id| system(id, &[]));
+        assert_eq!(line(one.clone(), two, &[]), ["~ server       packages or files"]);
+        assert_eq!(line(one.clone(), one, &[]), [""; 0]);
     }
 }

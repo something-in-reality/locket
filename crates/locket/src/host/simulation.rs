@@ -14,13 +14,15 @@ use std::{
 
 use anyhow::{Result, bail};
 use futures::stream;
+use http::{Request, Response};
+use jiff::Timestamp;
 use locket_core::{
     self as core, App, AppName, AppendError, Archive, Author, Batch, Configuration, Declared,
     Digest, Encoded, Encrypted, Event, Failed, HostName, Key, Log, Outcome, Page, Position, Record,
     SecretKey, Signed, Step, Switched, System,
 };
 use locket_log::{Local, Store, storage};
-use locket_runtime::{Runtime, World as AppWorld, begin};
+use locket_runtime::{Body, Outside, Runtime, World as AppWorld, begin};
 use locket_switch::decide;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{
@@ -34,7 +36,6 @@ use tokio::{
 use tokio_util::io::StreamReader;
 
 use super::{machine::Machine, system};
-use crate::diff::{self, Nothing};
 
 const LIMIT: Duration = Duration::from_secs(600);
 
@@ -699,6 +700,27 @@ impl Machine for Simulated {
     }
 }
 
+/// Has no network and no programs.
+struct Nothing;
+
+impl Outside for Nothing {
+    async fn send(&self, _: Request<Body>) -> io::Result<Response<Body>> {
+        pending().await
+    }
+
+    async fn run(&self, _: core::Command) -> core::Output {
+        pending().await
+    }
+
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn seed(&self) -> [u8; 32] {
+        [0; 32]
+    }
+}
+
 /// The log as the daemon of a machine has it: unavailable without a network, unless the host
 /// serves it.
 #[derive(Clone)]
@@ -1154,36 +1176,22 @@ async fn follow(
     }
 }
 
-/// A host takes the steps that `locket diff` prints, up to one that fails.
 #[test]
-fn a_host_takes_the_steps_of_the_diff() {
+fn a_host_restarts_only_with_other_parts() {
     for seed in 0..40 {
-        let mut expected = Vec::new();
+        let mut differs = false;
         let life = simulate(seed, async |mut random| {
-            let kept = |random: &mut StdRng| {
+            let [old, new] = [0; 2].map(|_| {
                 let (kernel, inhibitor) = (random.random_range(0..2), random.random_range(0..2));
                 Kept { kind: Kind::Good, kernel, inhibitor }
-            };
-            let (old, new) = (kept(&mut random), kept(&mut random));
-            let is_same = |part: &str| match part {
-                "switch-inhibitors" => old.inhibitor == new.inhibitor,
-                _ => old.kernel == new.kernel,
-            };
-            let store = Store::open(storage("memory:///", None).expect("a URL")).await;
-            let log = store.expect("a log").log(Author::Host(host()));
-            let host = host();
-            expected = select! {
-                steps = diff::steps(&log, &host, is_same) => steps.expect("no app fails"),
-                () = decide_natively(&log) => unreachable!(),
-            };
+            });
+            differs = (old.kernel, old.inhibitor) != (new.kernel, new.inhibitor);
             let systems = [(system_at(0), old), (system_at(1), new)];
             live(random, systems.into(), &[(1, 0)], false).await
         });
-        let steps = life.iter().filter_map(|line| line.strip_prefix("Step { kind: StepKind::"));
-        let steps = steps.filter_map(|line| line.split(',').next()).map(str::to_lowercase);
-        let steps = steps.collect::<Vec<_>>();
+        let restarts = life.iter().any(|line| line == "systemctl reboot");
         let has_failed = life.iter().any(|line| line.starts_with("1 Outcome::Failed"));
-        assert_eq!(steps, expected[..if has_failed { steps.len() } else { expected.len() }]);
+        assert!(restarts == differs || has_failed && !restarts, "{life:#?}");
     }
 }
 

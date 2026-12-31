@@ -22,7 +22,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::{
     diff,
-    host::web::Internet,
+    host::{PARTS, web::Internet},
     key,
     nix::{self, Makes, Nix},
     providers::{self, Provider},
@@ -138,18 +138,25 @@ impl<L: Log> Locket<L> {
         let (mut hosts, linked) = self.check(&deployed).await?;
         self.make_machines().await?;
         self.build(&mut hosts, &deployed, &linked).await?;
-        let steps = self.steps(&deployed.configuration.hosts, &hosts, &linked).await?;
-        let Linked { declared, mut worlds, records, saves, .. } = linked;
+        let Linked { declared, mut worlds, records, builders, saves, .. } = linked;
         for App { component, .. } in deployed.declared.apps.values() {
             if let Some(bytes) = load_into(&self.log, *component, || Ok(Vec::new())).await? {
                 worlds.extend(World::of(&bytes).map(|world| (*component, world)));
             }
         }
-        let mut changes = diff::lines(&deployed.configuration.hosts, &hosts, diff::host);
-        changes.extend(diff::lines(&deployed.declared.apps, &declared.apps, |app| {
-            diff::app(app, &worlds)
+        let (old, mut boot) = (&deployed.configuration.hosts, BTreeMap::new());
+        for (name, System { path, .. }) in &hosts {
+            if old.get(name).is_some_and(|old| old.path != *path) {
+                let builder = builders.get(name).cloned();
+                boot.insert(name, self.nix.links(&builder, path, &PARTS).await?);
+            }
+        }
+        let mut changes = diff::lines(old, &hosts, |name, old, new| {
+            diff::host(old, new, boot.get(name).map_or(&[], Vec::as_slice))
+        });
+        changes.extend(diff::lines(&deployed.declared.apps, &declared.apps, |_, old, new| {
+            diff::app(old, new, &worlds)
         }));
-        changes.extend(steps);
         for line in &changes {
             println!("{line}");
         }
@@ -204,35 +211,6 @@ impl<L: Log> Locket<L> {
                 "the public host `{host}` has no IPv4 address yet, so no record changes: try again"
             )
         }))
-    }
-
-    /// Returns a line with the steps of each host whose system changes. The app that decides them runs
-    /// on a copy of what it reads from the log.
-    async fn steps(&self, old: &Hosts, new: &Hosts, next: &Linked) -> Result<Vec<String>> {
-        let Some((name, app)) = next.decider() else { return Ok(Vec::new()) };
-        let read = next.worlds[&app.component].reads.keys().map(|ty| ty.as_str().into());
-        let current = self.log.read(&read.collect::<Vec<_>>(), None).await.events;
-        let component = fs::read(&next.components[&app.component])?;
-        let (arguments, key) = (app.arguments.clone(), self.key.clone());
-        let (log, app) =
-            diff::load(name, &component, arguments, current, key, diff::Nothing).await?;
-        let changed = new.iter().filter_map(|(host, new)| Some((host, old.get(host)?, new)));
-        let changed = changed.filter(|(_, old, new)| old.path != new.path);
-        let lines = changed.map(async |(host, old, new)| {
-            // The old system references each of its parts, and need not be in this store. A part of the
-            // new one that is not, because another host has built it, counts as the same.
-            let is_same = |part: &str| {
-                let mut paths = old.archives.iter().map(|it| &it.path).chain(&old.cached);
-                fs::canonicalize(new.path.join(part))
-                    .map_or(true, |part| paths.any(|path| part.starts_with(path)))
-            };
-            let steps = diff::steps(&log, host, is_same).await?;
-            Ok(format!("  {:<12} {}", host.to_string(), steps.join(", ")))
-        });
-        tokio::select! {
-            lines = future::try_join_all(lines) => lines,
-            () = app.run() => bail!("app `{name}` has ended"),
-        }
     }
 
     /// Deploys the configuration, and prints the outcome of each host. Fails if one has not switched.
@@ -575,9 +553,9 @@ fn routes(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, os::unix::fs::symlink, path::Path};
+    use std::{cell::RefCell, path::Path};
 
-    use locket_core::{Author, Blob, Command, Credential, Handled, Key, Request, publish};
+    use locket_core::{Author, Blob, Command, Credential, Handled, Request, publish};
     use locket_log::{Local, Store, storage};
     use serde_json::json;
 
@@ -676,43 +654,6 @@ mod tests {
         });
         let apps = [("switch".parse().unwrap(), serde_json::from_value(app).unwrap())].into();
         locket.link(&locket.deployed().await.unwrap(), apps).unwrap()
-    }
-
-    #[tokio::test]
-    async fn the_steps_of_the_hosts_are_printed() {
-        let (locket, directory) = (locket().await, tempfile::tempdir().unwrap());
-        let next = with_switch(&locket, directory.path()).await;
-        let directory = directory.path().canonicalize().unwrap();
-        // The name of each system and of its initrd. The public cache has the kernel.
-        let system = |name: &str, initrd: &str| {
-            let path = directory.join(name);
-            fs::create_dir(&path).unwrap();
-            let [kernel, initrd] = [("kernel", "linux"), ("initrd", initrd)].map(|(part, name)| {
-                let package = directory.join(name);
-                fs::create_dir_all(&package).unwrap();
-                fs::write(package.join("image"), "").unwrap();
-                symlink(package.join("image"), path.join(part)).unwrap();
-                package
-            });
-            let archive = |path| Archive { path, contents: ABSENT.into() };
-            let archives = [initrd, path.clone()].map(archive).into();
-            let (id, secrets) = (locket.key.public(), BTreeMap::new());
-            System { id, path, cached: vec![kernel], archives, secrets }
-        };
-        let hosts = |systems: [&System; 3]| {
-            let names = ["laptop", "server", "web"].map(|name| name.parse().unwrap());
-            names.into_iter().zip(systems.into_iter().cloned()).collect::<Hosts>()
-        };
-        let (old, new, other) = (system("1", "a"), system("2", "a"), system("3", "b"));
-        // This store does not keep the system that a host runs.
-        fs::remove_dir_all(&old.path).unwrap();
-        let steps =
-            locket.steps(&hosts([&old; 3]), &hosts([&new, &other, &old]), &next).await.unwrap();
-        assert_eq!(
-            steps,
-            ["  laptop       copy, boot, switch", "  server       copy, boot, switch, reboot"]
-        );
-        assert_eq!(locket.log.read(&[Key::ALL], None).await.events.len(), 0);
     }
 
     // r[deploy.platform]

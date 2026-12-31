@@ -15,18 +15,18 @@ use http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
 use jiff::Timestamp;
 use locket_core::{
-    Address, AppName, Argument, Batch, Command, Connected, Declared, Encrypted, Event, Failed,
-    HostName, Log, Output, Record, SecretKey, Switched, is_private,
+    self as core, Address, AppName, Argument, Author, Batch, Command, Connected, Declared, Encoded,
+    Encrypted, Event, Failed, HostName, Log, Output, Record, SecretKey, Signed, Switched,
+    is_private,
 };
-use locket_log::Local;
+use locket_log::{Local, Store, storage};
 use locket_provider::Provided;
-use locket_runtime::{App, Body, Outside};
+use locket_runtime::{App, Body, Outside, Runtime, World, begin};
 use object_store::gcp::GoogleCloudStorageBuilder;
 use serde_json::{Value, json};
 use tokio::{select, time::timeout};
 
 use crate::{
-    diff,
     host::web::Internet,
     key,
     nix::{self, Configuration, Makes},
@@ -57,13 +57,13 @@ impl<O: Outside> Provider<O> {
     ) -> Result<Self> {
         let key = SecretKey::generate();
         let account = |origin| {
-            let token = [(diff::this(), Encrypted::new(token.as_bytes(), &key))].into();
+            let token = [(this(), Encrypted::new(token.as_bytes(), &key))].into();
             anyhow::Ok(Argument::Account { origin, token })
         };
         let arguments = declared.accounts.into_iter().map(|(name, it)| Ok((name, account(it)?)));
         let arguments = arguments.collect::<Result<_>>()?;
         let component = fs::read(&declared.component)?;
-        let loaded = diff::load(&name, &component, arguments, Vec::new(), key, outside);
+        let loaded = load_app(&name, &component, arguments, key, outside);
         let (log, app) = Box::pin(loaded).await?;
         let resources = declared.resources.to_string();
         let known = locket_provider::Declared { resources, deletes, hosts: None, records: None };
@@ -110,6 +110,40 @@ impl<O: Outside> Provider<O> {
         };
         result.with_context(|| format!("the provider `{name}`"))
     }
+}
+
+/// Returns the name of this process as a host.
+fn this() -> HostName {
+    "locket".parse().expect("this is a valid name")
+}
+
+/// Loads an app in this process, on a log in memory.
+///
+/// `key` decrypts the tokens of its accounts.
+async fn load_app<O: Outside>(
+    name: &AppName,
+    component: &[u8],
+    arguments: BTreeMap<String, Argument>,
+    key: SecretKey,
+    outside: O,
+) -> Result<(Local, App<Local, O>)> {
+    let store = Store::open(storage("memory:///", None)?).await?;
+    let log = store.log(Author::Host(this()));
+    let world = World::of(component).map_err(|error| anyhow!("`{name}`: {error}"))?;
+    let app =
+        core::App { hosts: [this()].into(), component: log.store(component).await?, arguments };
+    let mut batch = Batch::after(log.read(&[], None).await.position);
+    let apps = [(name.clone(), app.clone())].into();
+    begin(&log, &mut batch, &apps, &[(app.component, world)].into()).await;
+    let declared = Encoded::new(&Declared { apps, ..Declared::default() });
+    let next =
+        core::Configuration { number: 1, hosts: BTreeMap::new(), declared, commit: String::new() };
+    batch.publish("", Some(&Signed::new(&next, &key)));
+    store.log(Author::Locket).append(batch).await?;
+    let next = log.read(&[Signed::<core::Configuration>::key("")], None).await.events;
+    let runtime = Runtime::new(this(), key, log.clone(), outside);
+    let app = runtime.load(name.clone(), &app, &next[0]).await;
+    Ok((log, app.map_err(|error| anyhow!("`{name}`: {error:#}"))?))
 }
 
 /// The network of a provider.

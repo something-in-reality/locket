@@ -1,5 +1,6 @@
 # What a machine of a test has beside its system: the shell of the test's driver, virtual hardware, and the programs of a user.
 {
+  config,
   lib,
   modulesPath,
   pkgs,
@@ -27,7 +28,8 @@
   system.disableInstallerTools = true;
   # The cache of the test does not sign.
   nix.settings.require-sigs = false;
-  # `nix` evaluates and builds nothing: it prints what the flake check has evaluated, and everything is built.
+  # `nix` evaluates and builds nothing: it prints what the flake check has evaluated, and everything is built. It lists
+  # what the store has.
   environment.systemPackages = [
     pkgs.git
     (lib.hiPrio (
@@ -38,6 +40,7 @@
           "run . -- "*) shift 3; exec ~/evaluated/default "$@" ;;
           # Without arguments, it would build the default package.
           "build --no-link "*) ;;
+          "store ls "*) exec ${lib.getExe config.nix.package} "$@" ;;
           *) echo "error: nix $*" >&2; exit 1 ;;
         esac
       ''

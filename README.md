@@ -28,7 +28,7 @@ words down.** Every other key is derived from them, and nobody can restore them.
 3. Commit, and run the two commands that `locket new` has printed. They replace the system and the boot loader of this
    machine. `sudo nixos-rebuild switch --rollback --install-bootloader` returns to those before.
 
-From then on: edit, commit, `locket deploy`. `locket diff` prints what would change.
+From then on: edit, commit, `locket deploy`. `locket diff` prints what would change, and which hosts restart.
 
 ## Updates
 `locket update` replaces the revisions of all inputs in `flake.lock`, and `locket update nixpkgs` those of one. Another release

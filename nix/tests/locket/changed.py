@@ -106,8 +106,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
     server.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
     commit("changed")
     changes = locket("diff")
-    assert "~ server" in changes and "- comments" in changes, changes
-    assert "  server       copy, boot, switch\n" in changes, changes
+    assert re.search(r"^~ server .*(?<!restarts)$", changes, re.M) and "- comments" in changes, changes
     # Nobody has declared this DNS record, which is there before the zone is declared.
     old = "record/example.org A 203.0.113.9"
     new = "+ record/example.org MX 10 mail.example.org  priority 10"
