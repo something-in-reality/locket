@@ -20,10 +20,10 @@ use locket_provider::run;
 use locket_runtime::{Body, Outside as _};
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use serde_json::{Value, json};
-use tokio::runtime::Builder;
+use tokio::{runtime::Builder, time::Instant};
 
 use self::vendors::{Server, TOKEN};
-use super::{Provider, Vendor, hosts, line, records};
+use super::{PATIENCE, Provider, Vendor, hosts, line, records};
 use crate::{
     host::simulation::build,
     nix::{self, Makes},
@@ -222,11 +222,17 @@ impl Run {
         lines.map(brief).collect()
     }
 
+    /// Returns the error of a deployment, which has changed nothing. `locket diff` prints the same.
+    // r[provider.diff]
     async fn error(&self, server: &Server) -> String {
-        let before = server.data();
-        let error = self.run(server, false).await.1.unwrap_err();
-        assert_eq!(server.data(), before);
-        error.root_cause().to_string()
+        let before = server.state();
+        let (diff, shown) = self.run(server, true).await;
+        let (lines, error) = self.run(server, false).await;
+        let [shown, error] = [shown, error].map(|it| it.unwrap_err().root_cause().to_string());
+        assert_eq!((&lines, &error), (&diff, &shown));
+        assert!(lines.iter().all(|line| line.starts_with('!')), "{lines:#?}");
+        assert_eq!(server.state(), before);
+        error
     }
 }
 
@@ -634,6 +640,19 @@ async fn what_is_not_declared_does_not_change() {
     assert_eq!(lines[0], r#"+ firewall/web  allowed [{"IPProtocol":"all"}], targetTags ["web"]"#);
     assert!(lines[2].contains(r#""natIP":"address/web""#), "{}", lines[2]);
     assert_eq!([&*lines[1], &*lines[3]], ["+ address/web", old]);
+}
+
+// r[provider.diff]
+#[tokio::test(start_paused = true)]
+async fn the_lines_before_an_error_are_printed() {
+    let server = Server::default();
+    server.silence("/addresses/server");
+    let run = Run::new("google-cloud", project("us-central1-a", "small", 20, &["server"]));
+    let start = Instant::now();
+    let (lines, result) = run.run(&server, true).await;
+    assert_eq!(result.unwrap_err().root_cause().to_string(), "the vendor does not answer");
+    assert_eq!(lines.last().unwrap(), "+ address/server");
+    assert!(start.elapsed() < 2 * PATIENCE);
 }
 
 // r[provider.address]

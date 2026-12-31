@@ -44,8 +44,8 @@ pub(crate) struct Provider<O> {
     known: locket_provider::Declared,
     /// What it has printed.
     pub(crate) lines: Vec<String>,
-    /// Why it has failed since [`start`](Self::start).
-    error: Option<anyhow::Error>,
+    /// Why it has failed in [`start`](Self::start), and the number of lines that it had printed before.
+    error: Option<(usize, anyhow::Error)>,
 }
 
 impl<O: Outside> Provider<O> {
@@ -78,7 +78,8 @@ impl<O: Outside> Provider<O> {
         &mut self,
         know: impl FnOnce(&mut locket_provider::Declared),
     ) -> Result<()> {
-        if let Some(error) = self.error.take() {
+        if let Some((printed, error)) = self.error.take() {
+            self.lines[printed..].iter().for_each(|line| println!("{line}"));
             return Err(error);
         }
         know(&mut self.known);
@@ -88,10 +89,15 @@ impl<O: Outside> Provider<O> {
     /// Asks for what [`run`](Self::run) needs, as far as it follows from the configuration. Only for a
     /// provider that prints the changes and makes none.
     pub(crate) async fn start(&mut self) {
-        self.error = self.follow(false).await.err();
+        let printed = self.lines.len();
+        match self.follow(false).await {
+            Ok(()) => self.lines.truncate(printed),
+            Err(error) => self.error = Some((printed, error)),
+        }
     }
 
-    /// Follows the provider until it has ended or waits.
+    /// Follows the provider until it has ended or waits. If it does not print, it leaves an error that
+    /// the provider returns to [`run`](Self::run), which has the same answers.
     async fn follow(&mut self, prints: bool) -> Result<()> {
         let Self { name, log, app, known, lines, .. } = self;
         let mut batch = Batch::after(log.read(&[], None).await.position);
@@ -108,12 +114,13 @@ impl<O: Outside> Provider<O> {
                         bail!(reason);
                     }
                     let Ok(Some(provided)) = event.decode::<Provided>() else { continue };
-                    let new = provided.lines.into_iter().skip(lines.len());
-                    for line in new.filter(|_| prints) {
-                        println!("{line}");
+                    for line in provided.lines.into_iter().skip(lines.len()) {
+                        if prints {
+                            println!("{line}");
+                        }
                         lines.push(line);
                     }
-                    if let Some(reason) = provided.error {
+                    if let Some(reason) = provided.error.filter(|_| prints) {
                         bail!(reason);
                     } else if provided.has_ended {
                         return Ok(());

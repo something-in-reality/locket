@@ -40,6 +40,8 @@ struct State {
     moved: BTreeMap<String, String>,
     /// A zone or region of Google Cloud that does not answer.
     unreachable: Option<&'static str>,
+    /// The end of a path that gets no answer.
+    silent: Option<&'static str>,
 }
 
 /// The status and the body of an answer.
@@ -57,6 +59,10 @@ impl Outside for Server {
         let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
         assert!(head.method != "GET" || body.is_null());
 
+        let silent = self.0.lock().unwrap().silent;
+        if silent.is_some_and(|end| head.uri.path().ends_with(end)) {
+            pending::<()>().await;
+        }
         let state = &mut *self.0.lock().unwrap();
         let fault = state.faults.as_mut().map_or(9, |random| random.random_range(0..40));
         let (status, answer) = match fault {
@@ -161,6 +167,11 @@ impl Server {
     /// Lets a zone or region of Google Cloud not answer.
     pub(super) fn hide(&self, place: Option<&'static str>) {
         self.0.lock().unwrap().unreachable = place;
+    }
+
+    /// Lets paths with this end get no answer.
+    pub(super) fn silence(&self, end: &'static str) {
+        self.0.lock().unwrap().silent = Some(end);
     }
 
     /// Returns the DNS records of the zone `example.org`.
