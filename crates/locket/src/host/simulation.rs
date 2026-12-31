@@ -1013,8 +1013,9 @@ fn check(world: &World, number: u64, wanted: &str, outcome: Option<&Outcome>) {
     let runs = world.kept(&world.running);
     let (is_half, has_list) = (world.is_half, world.memory.contains_key(Path::new(START_LIST)));
     // After a switch that is stopped, the daemon of the previous system continues. If the daemon
-    // then ends too, only the next boot finds out that the release does not start.
-    if is_half && matches!(runs.kind, Kind::Broken | Kind::NoLog) {
+    // then ends too, only the next boot finds out that the release does not start, or leaves
+    // emergency mode.
+    if is_half && matches!(runs.kind, Kind::Broken | Kind::NoLog | Kind::Emergency) {
         return;
     }
     // Only a boot shows that a kernel panics.
@@ -1208,6 +1209,8 @@ fn simulate(seed: u64, life: impl AsyncFnOnce(StdRng) -> Vec<String>) -> Vec<Str
 // r[host.switch] r[host.connected] r[step.current]
 #[test]
 fn a_host_ends_on_a_system_that_works() {
+    // A switch into emergency mode is stopped, and then the daemon ends.
+    lives(18_142_192_004_772_073_899, 1, false);
     many_lives(300, false);
 }
 
@@ -1230,6 +1233,10 @@ fn many_lives(default: u64, has_app: bool) {
     let number = |name: &str| env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
     let start = number("SEED").unwrap_or_else(rand::random);
     let seeds = number("SEEDS").unwrap_or(if number("SEED").is_some() { 1 } else { default });
+    lives(start, seeds, has_app);
+}
+
+fn lives(start: u64, seeds: u64, has_app: bool) {
     for seed in (0..seeds).map(|n| start.wrapping_add(n)) {
         let life = simulate(seed, async |mut random| {
             let kinds = [
@@ -1250,7 +1257,7 @@ fn many_lives(default: u64, has_app: bool) {
             let systems = systems.collect();
             live(random, systems, &[], has_app).await
         });
-        if number("SEED").is_some() {
+        if env::var("SEED").is_ok() {
             println!("{}", life.join("\n"));
         }
     }
