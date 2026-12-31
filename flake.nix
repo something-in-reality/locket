@@ -65,6 +65,13 @@
             };
             # The tests of the runtime build its apps and those of the example.
             cargoVendorDir = craneLib.vendorMultipleCargoDeps {
+              # With their hashes, the evaluation does not fetch the Git dependencies, and the store can have them already.
+              outputHashes = {
+                "git+https://github.com/nix-community/harmonia?rev=e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" =
+                  "sha256-VDbvPVVifzPe3ol1knzSQllu6msWIKcNyhM2DHAz+xk=";
+                "git+https://github.com/something-in-reality/nyx?rev=9fa6b04b400bf2043f845fccf7b6ef26303ba684#9fa6b04b400bf2043f845fccf7b6ef26303ba684" =
+                  "sha256-tVL0YCh6a2chFkBlmez+w7sZsS47PpYt57eIX/HlTno=";
+              };
               cargoLockList = [
                 ./Cargo.lock
                 ./crates/runtime/tests/apps/Cargo.lock
@@ -156,6 +163,7 @@
         (workspace pkgs).checks
         // {
           configuration = import ./nix/tests/configuration.nix { inherit self pkgs; };
+          sources = import ./nix/tests/sources.nix { inherit self pkgs; };
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           machines pkgs // { browser = import ./nix/tests/browser.nix { inherit self pkgs; }; }
