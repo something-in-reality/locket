@@ -449,14 +449,20 @@ async fn systemctl(machine: &impl Machine, arguments: &[&str]) -> Result<String>
 
 /// Returns the last messages of the last run of a unit.
 async fn journal(machine: &impl Machine, unit: &str) -> String {
-    let (filter, file) = (format!("--unit={unit}"), format!("/var/log/{unit}.log"));
-    let lines = if machine.is_mac() {
-        machine.run("tail", &["-n", "20", &file]).await
-    } else {
-        let filter = [&filter, "--invocation=0", "--lines=20", "--output=cat"];
-        machine.run("journalctl", &filter).await
+    let lines = async {
+        if machine.is_mac() {
+            return machine.run("tail", &["-n", "20", &format!("/var/log/{unit}.log")]).await;
+        }
+        let unit = format!("--unit={unit}");
+        // journald stores what a program prints right before its end without the invocation if the
+        // unit has ended by then. So the invocation says only when the run began.
+        let first = [&unit, "--invocation=0", "--lines=+1", "--output=short-unix"];
+        let first = machine.run("journalctl", &first).await?;
+        let Some((time, _)) = first.split_once(' ') else { return Ok(String::new()) };
+        let since = format!("--since=@{time}");
+        machine.run("journalctl", &[&unit, &since, "--lines=20", "--output=cat"]).await
     };
-    match lines {
+    match lines.await {
         Ok(lines) if lines.is_empty() => "no output".into(),
         Ok(lines) => lines,
         Err(error) => error.to_string(),
@@ -484,8 +490,11 @@ mod tests {
 
     #[expect(clippy::unused_async_trait_impl, reason = "the trait has asynchronous functions")]
     impl Machine for Failing {
-        async fn run(&self, program: &str, _: &[&str]) -> Result<String> {
-            if program == "journalctl" {
+        async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
+            if program == "journalctl" && arguments.contains(&"--invocation=0") {
+                return Ok("17.5 server systemd[1]: Starting a.service...".into());
+            } else if program == "journalctl" {
+                assert!(arguments.contains(&"--since=@17.5"), "{arguments:?}");
                 let mut calls = self.calls.lock().unwrap();
                 *calls += 1;
                 return Ok(format!("{}message {calls}", self.messages));
