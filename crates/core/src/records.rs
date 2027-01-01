@@ -51,54 +51,26 @@ mod wit {
     });
 }
 
-impl Record for Address {
-    const TYPE: &'static str = "address@1";
+macro_rules! records {
+    ($($record:ident = $ty:literal,)*) => {
+        $(impl Record for $record {
+            const TYPE: &'static str = $ty;
+        })*
+    };
 }
 
-impl Record for Answer {
-    const TYPE: &'static str = "answer@1";
-}
-
-impl Record for Command {
-    const TYPE: &'static str = "command@1";
-}
-
-impl Record for Connected {
-    const TYPE: &'static str = "connected@1";
-}
-
-impl Record for Failed {
-    const TYPE: &'static str = "failed@1";
-}
-
-impl Record for FailedUnit {
-    const TYPE: &'static str = "failed-unit@1";
-}
-
-impl Record for Handled {
-    const TYPE: &'static str = "handled@1";
-}
-
-impl Record for Machine {
-    const TYPE: &'static str = "machine@1";
-}
-
-impl Record for Output {
-    const TYPE: &'static str = "output@1";
-}
-
-impl Record for Request {
-    const TYPE: &'static str = "request@1";
-}
-
-impl Record for Saved {
-    const TYPE: &'static str = "saved@1";
-}
-
-impl Record for Step {
-    const TYPE: &'static str = "step@1";
-}
-
-impl Record for Switched {
-    const TYPE: &'static str = "switched@1";
+records! {
+    Address = "address@1",
+    Answer = "answer@1",
+    Command = "command@1",
+    Connected = "connected@1",
+    Failed = "failed@1",
+    FailedUnit = "failed-unit@1",
+    Handled = "handled@1",
+    Machine = "machine@1",
+    Output = "output@1",
+    Request = "request@1",
+    Saved = "saved@1",
+    Step = "step@1",
+    Switched = "switched@1",
 }
