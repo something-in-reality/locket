@@ -82,6 +82,14 @@ pub struct Declared {
     pub mirrors: BTreeSet<HostName>,
 }
 
+impl Declared {
+    /// Returns the domains of the addresses that are not private.
+    pub fn domains(&self) -> impl Iterator<Item = &str> {
+        let addresses = self.routes.keys().filter(|address| !is_private(address));
+        addresses.filter_map(|address| address.split('/').next())
+    }
+}
+
 /// What answers the web requests to an address.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
@@ -100,11 +108,12 @@ pub enum Target {
     Port(u16),
 }
 
-/// Returns whether only the programs of a host can reach the domain `name`: it is `localhost` or
+/// Returns whether only the programs of a host can reach `address`: its domain is `localhost` or
 /// below it.
 #[must_use]
-pub fn is_private(name: &str) -> bool {
-    name.rsplit('.').next().is_some_and(|top| top.eq_ignore_ascii_case("localhost"))
+pub fn is_private(address: &str) -> bool {
+    let top = address.split('/').next().and_then(|domain| domain.rsplit('.').next());
+    top.is_some_and(|top| top.eq_ignore_ascii_case("localhost"))
 }
 
 /// The desired state of an app.

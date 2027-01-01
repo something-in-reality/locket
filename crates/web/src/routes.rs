@@ -23,6 +23,5 @@ pub(crate) fn route<'a>(url: &Uri, of: &'a Declared, with_private: bool) -> Opti
 
 /// Returns the domain names of the public addresses.
 pub(crate) fn names(of: &Declared) -> BTreeSet<String> {
-    let names = of.routes.keys().filter_map(|address| address.split('/').next());
-    names.filter(|name| !is_private(name)).map(str::to_ascii_lowercase).collect()
+    of.domains().map(str::to_ascii_lowercase).collect()
 }

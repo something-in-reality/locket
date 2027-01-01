@@ -28,7 +28,6 @@ use jiff::Timestamp;
 use locket_core::{
     self as core, Address, AppName, Argument, Author, Batch, Command, Connected, Declared, Encoded,
     Encrypted, Event, Failed, HostName, Log, Output, Record, SecretKey, Signed, Switched,
-    is_private,
 };
 use locket_log::{Local, Store, storage};
 use locket_provider::Provided;
@@ -333,8 +332,7 @@ pub(crate) async fn records(
     let mut unknown: Vec<_> = declared.public.iter().cloned().collect();
     unknown.retain(|host| !hosts.contains_key(&host.to_string()));
 
-    let names = declared.routes.keys().filter_map(|address| address.split('/').next());
-    let names = names.filter(|name| !is_private(name)).map(|name| (name, true));
+    let names = declared.domains().map(|name| (name, true));
     let (mut records, others): (Vec<_>, Vec<_>) =
         modules.iter().cloned().partition(|record| record["type"].is_string());
     let others = others.iter().filter_map(|record| Some((record["name"].as_str()?, false)));

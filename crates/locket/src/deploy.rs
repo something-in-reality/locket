@@ -545,8 +545,7 @@ fn routes(
     let mut routes = BTreeMap::new();
     for (address, route) in apps.chain(services) {
         ensure!(
-            hosts.iter().any(|(_, host)| host.public)
-                || address.split('/').next().is_some_and(is_private),
+            hosts.iter().any(|(_, host)| host.public) || is_private(address),
             "{} has the address `{address}`, and no host is public: set `public = true` on a host",
             owner(&route)
         );
