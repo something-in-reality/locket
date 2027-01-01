@@ -6,6 +6,7 @@ use std::{
     future::pending,
     io,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use bytes::Bytes;
@@ -16,6 +17,7 @@ use locket_core::{Command, Output};
 use locket_runtime::{Body, Outside};
 use rand::{RngExt, rngs::StdRng, seq::IndexedRandom};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 /// The token of each account.
 pub(super) const TOKEN: &str = "the token";
@@ -42,6 +44,8 @@ struct State {
     unreachable: Option<&'static str>,
     /// The end of a path that gets no answer.
     silent: Option<&'static str>,
+    /// The end of a limit of the rate.
+    limited: Option<Instant>,
 }
 
 /// The status and the body of an answer.
@@ -64,7 +68,9 @@ impl Outside for Server {
             pending::<()>().await;
         }
         let state = &mut *self.0.lock().unwrap();
-        let fault = state.faults.as_mut().map_or(9, |random| random.random_range(0..40));
+        let is_limited = state.limited.is_some_and(|end| Instant::now() < end);
+        let usual = if is_limited { 1 } else { 9 };
+        let fault = state.faults.as_mut().map_or(usual, |random| random.random_range(0..40));
         let (status, answer) = match fault {
             0 => (503, json!("unavailable")),
             // https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
@@ -191,6 +197,11 @@ impl Server {
 
     pub(super) fn state(&self) -> BTreeMap<String, Value> {
         self.0.lock().unwrap().resources.clone()
+    }
+
+    /// Limits the rate for this time.
+    pub(super) fn limit(&self, time: Duration) {
+        self.0.lock().unwrap().limited = Some(Instant::now() + time);
     }
 
     /// Lets requests fail, or completes what has been requested.

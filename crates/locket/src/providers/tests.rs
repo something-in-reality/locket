@@ -702,6 +702,15 @@ async fn a_vendor_that_never_answers_ends_its_provider_sooner() {
     assert!(start.elapsed() < UNREACHABLE + Duration::from_secs(1));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_provider_waits_for_a_vendor_that_limits_its_first_request() {
+    let run = Run::new("github", json!({ "repositories": { "alice/notes": {} } }));
+    let server = Server::default();
+    // GitHub asks for a pause of at least a minute.
+    server.limit(Duration::from_secs(61));
+    assert_eq!(run.deploy_briefly(&server).await, ["+ repository/alice/notes"]);
+}
+
 // r[provider.address]
 #[tokio::test(start_paused = true)]
 async fn a_zone_is_read_when_the_records_are_known() {
