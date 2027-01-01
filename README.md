@@ -4,7 +4,7 @@ Locket manages a few machines with NixOS or nix-darwin, and small web apps on th
 everything on your machine. Each host then switches itself, and one with NixOS returns to its previous system if the new one
 does not start.
 
-**Status: 0.13.** Servers without UEFI are missing, and those whose network card needs firmware.
+**Status: 0.14.** Servers without UEFI are missing, and those whose network card needs firmware.
 
 ## You need
 - NixOS on each host, started by UEFI, or [macOS](rfcs/0005-macos.md)
