@@ -32,12 +32,12 @@ pub(crate) async fn locket(name: &str) -> Result<()> {
     let user = env::var("USER").context("there is no name of a user: set `USER`")?;
     let host = rustix::system::uname().nodename().to_string_lossy().to_lowercase();
     let host = host.split('.').next().unwrap_or_default().parse::<HostName>()?.to_string();
-    let platform = format!("{}-{}", env::consts::ARCH, env::consts::OS.replace("macos", "darwin"));
     // The installer of NixOS writes the release into this file.
     let present = fs::read_to_string("/etc/nixos/configuration.nix").unwrap_or_default();
     let version = present.split_once("stateVersion = \"").and_then(|it| it.1.split_once('"'));
     let version = ("27.05", version.map_or("27.05", |it| it.0));
-    let names = [("alice", &*user), ("laptop", &host), ("aarch64-linux", &platform), version];
+    let names =
+        [("alice", &*user), ("laptop", &host), ("aarch64-linux", &nix::Nix::platform()), version];
     create(name, &LOCKET, &names)?;
     let hardware = Command::new("nixos-generate-config").arg("--show-hardware-config").output();
     // Only NixOS has the program.
