@@ -165,7 +165,7 @@ A provider makes one request at a time, in the order in which the resources depe
 
 The runtime repeats a request after an error of the network, a status 5xx, 408, 425 or 429, and a status 403 with `Retry-After`, which GitHub returns for its [secondary limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). It waits for 1 second, and then for twice as long each time, up to 100 seconds. `locket` prints each repetition, and ends after 5 minutes without progress. Every other status is an error. It ends the provider, and what has been changed remains. The next deployment reads the present resources and makes the rest. If the answer to a change was lost, the repeated request can fail since the resource exists, and the next deployment succeeds.
 
-> `r[provider.unreachable]` A provider whose vendor has not answered any request MUST end with an error after 1 minute.
+> `r[provider.unreachable]` A provider whose vendor has not answered any request MUST end with an error after 90 seconds. A limit of the rate is no answer.
 
 ### Order
 

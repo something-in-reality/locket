@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     path::PathBuf,
-    sync::{Arc, LazyLock},
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -240,7 +240,7 @@ impl Run {
 fn vendor(server: &Server, shows: bool) -> Vendor<Server> {
     let credential = json!(CREDENTIAL).to_string();
     let credentials = [(json!("locket:credential/server").to_string(), credential)].into();
-    Vendor { outside: server.clone(), shows, credentials, has_answered: Arc::default() }
+    Vendor { outside: server.clone(), shows, credentials }
 }
 
 /// Returns the zone `example.org` with these records and an option of each kind.
