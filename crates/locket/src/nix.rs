@@ -209,7 +209,7 @@ impl Nix {
         operation: impl FnOnce(&LocalFlake) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         ensure!(Path::new("flake.nix").exists(), "there is no `flake.nix` in this directory");
-        let ssh = Some(format!("ssh {}", self.ssh.arguments()));
+        let ssh = Some(format!("ssh -F '{}'", self.ssh.config().display()));
         self.with_store(None, move |store| {
             operation(&LocalFlake { ssh, log: Box::new(print), ..LocalFlake::new(store.clone()) })
         })
@@ -291,7 +291,7 @@ impl Nix {
         let idle = self.idle().get_mut(&builder.cloned()).and_then(Vec::pop);
         let ssh = builder.map(|host| {
             let mut ssh = process::Command::new("ssh");
-            ssh.args(self.ssh.arguments().split(' ')).arg(format!("root@{host}"));
+            ssh.arg("-F").arg(self.ssh.config()).arg(format!("root@{host}"));
             // The `PATH` of a login does not contain it on macOS.
             ssh.args(["/run/current-system/sw/bin/nix-daemon", "--stdio"]);
             ssh

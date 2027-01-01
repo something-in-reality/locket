@@ -1,6 +1,6 @@
 //! Sessions on a host, by `ssh` over the network of the locket.
 
-use std::{env, fs, process::ExitCode};
+use std::{env, fs, path::PathBuf, process::ExitCode};
 
 use anyhow::{Context, Result, anyhow};
 use locket_core::{HostName, SecretKey, derive_key};
@@ -49,21 +49,21 @@ impl Ssh {
                Include /etc/ssh/ssh_config
              Host !*.* *
                ProxyCommand env {PROXY}=1 '{program}' run %h
-               IdentityAgent {}
+               IdentityAgent \"{}\"
                StrictHostKeyChecking no
                UserKnownHostsFile /dev/null
                LogLevel ERROR
             ",
             agent.display()
         );
-        fs::write(ssh.directory.path().join("config"), config)?;
+        fs::write(ssh.config(), config)?;
         tokio::spawn(listen(UnixListener::bind(agent)?, Agent));
         Ok(ssh)
     }
 
-    /// Returns the arguments with which `ssh` uses the configuration.
-    pub(crate) fn arguments(&self) -> String {
-        format!("-F {}", self.directory.path().join("config").display())
+    /// Returns the file with the configuration, for the option `-F` of `ssh`.
+    pub(crate) fn config(&self) -> PathBuf {
+        self.directory.path().join("config")
     }
 }
 
@@ -98,7 +98,7 @@ pub(crate) async fn run(destination: &str, command: &[String]) -> Result<ExitCod
     }
     let ssh = Ssh::new()?;
     let mut session = Command::new("ssh");
-    session.args(ssh.arguments().split(' ')).args(["--", destination]).args(command);
+    session.arg("-F").arg(ssh.config()).args(["--", destination]).args(command);
     let status = session.status().await.context("`ssh`")?;
     Ok(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(255).into())
 }
