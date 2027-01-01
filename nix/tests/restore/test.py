@@ -150,6 +150,14 @@ with subtest("a restart keeps what is declared, and nothing else"):
     )
     assert workstation.succeed("cat /etc/machine-id") == machine_id
 
+with subtest("a switch gives a new directory of state to its owner"):
+    deploy("more")
+    wait_for("switched@1/workstation .*number: 3, outcome: switched")
+    workstation.succeed(
+        "test $(stat -c %U:%G:%a /srv/music) = alice:users:750",
+        "findmnt --noheadings --output SOURCE /srv/music | grep /srv/music",
+    )
+
 with subtest("the backup has the state, and no key or cache"):
     back_up()
     files = workstation.succeed("restic-state ls latest | grep ^/", timeout=long).splitlines()
@@ -199,7 +207,7 @@ with subtest("the restore is repeated after a crash, too, and then the services 
     has_state()
     assert workstation.succeed("stat -c %u /var/lib/counter/first") != owner
     workstation.succeed(f"test ! -e {new}", "systemctl is-active timers.target")
-    wait_for("switched@1/workstation .*number: 2, outcome: switched")
+    wait_for("switched@1/workstation .*number: 3, outcome: switched")
 
 with subtest("a restart restores nothing"):
     workstation.succeed("echo mine, changed > /home/alice/notes/text")

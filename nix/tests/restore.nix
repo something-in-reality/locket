@@ -10,7 +10,7 @@ let
   rootKey = lib.concatStringsSep " " (lib.replicate 23 "abandon" ++ [ "art" ]);
 
   # The outputs of a flake, by the module that `workstation` has beside `base`.
-  outputs = lib.genAttrs [ "before" "after" ] (
+  outputs = lib.genAttrs [ "before" "after" "more" ] (
     version:
     self.lib.mkFlake
       {

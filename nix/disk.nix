@@ -73,6 +73,8 @@ in
     options = "bind";
     requiredBy = [ "local-fs.target" ];
   }) directories;
+  # A switch creates files by the rules of tmpfiles before it starts `local-fs.target`.
+  systemd.services.systemd-tmpfiles-resetup.unitConfig.WantsMountsFor = directories;
 
   system.activationScripts.state = {
     deps = [
