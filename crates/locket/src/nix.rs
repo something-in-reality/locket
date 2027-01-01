@@ -8,7 +8,7 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -132,13 +132,28 @@ pub(crate) type Builder<'a> = Option<&'a HostName>;
 
 /// Nix, which uses the store of a machine by its Nix daemon. It reaches the hosts, as builders and as
 /// sources, as `locket run` does.
+///
+/// What has been evaluated, built, copied or found in a store is not deleted from it until this value is
+/// dropped, or [`Nix::release`] is called.
 pub(crate) struct Nix {
     ssh: Ssh,
+    /// The connections that no operation uses, by their machine. The daemon keeps what an operation
+    /// has used while its connection is open.
+    idle: Mutex<BTreeMap<Option<HostName>, Vec<Arc<Daemon>>>>,
 }
 
 impl Nix {
     pub(crate) fn new() -> Result<Self> {
-        Ok(Self { ssh: Ssh::new()? })
+        Ok(Self { ssh: Ssh::new()?, idle: Mutex::default() })
+    }
+
+    /// Closes the connections.
+    pub(crate) fn release(&self) {
+        self.idle().clear();
+    }
+
+    fn idle(&self) -> MutexGuard<'_, BTreeMap<Option<HostName>, Vec<Arc<Daemon>>>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns the platform of this machine.
@@ -166,14 +181,14 @@ impl Nix {
     // r[deploy.program]
     /// Replaces this program by the one that the flake names, unless it is that one. The arguments are
     /// the same.
-    pub(crate) async fn start_named() -> Result<()> {
+    pub(crate) async fn start_named() -> Result<Self> {
         let nix = Self::new()?;
         let output = format!("packages.{}.default", Self::platform());
         let package: PathBuf = nix.evaluate(&format!("{output}.outPath")).await?;
         let named = package.join("bin/locket");
         let running = fs::canonicalize(env::current_exe()?).ok();
         if running.is_some() && running == fs::canonicalize(&named).ok() {
-            return Ok(());
+            return Ok(nix);
         }
         let derivation: PathBuf = nix.evaluate(&format!("{output}.drvPath")).await?;
         let built = nix.build(None, &[&derivation]).await;
@@ -196,7 +211,7 @@ impl Nix {
         ensure!(Path::new("flake.nix").exists(), "there is no `flake.nix` in this directory");
         let ssh = Some(format!("ssh {}", self.ssh.arguments()));
         self.with_store(None, move |store| {
-            operation(&LocalFlake { ssh, log: Box::new(print), ..LocalFlake::new(Arc::new(store)) })
+            operation(&LocalFlake { ssh, log: Box::new(print), ..LocalFlake::new(store.clone()) })
         })
         .await
     }
@@ -206,7 +221,7 @@ impl Nix {
         let derivations = paths.iter().map(|path| store_path(path)).collect::<Result<_>>()?;
         self.with_store(builder, move |store| {
             let from = Daemon::connect(SOCKET, "/", Box::new(print))?;
-            store::copy(&from, &store, &derivations, Signatures::Ignored, &print)?;
+            store::copy(&from, &**store, &derivations, Signatures::Ignored, &print)?;
             let output = |derivation| DerivingPath::Output { derivation, output: "out".into() };
             Ok(store.realise(&derivations.into_iter().map(output).collect())?)
         })
@@ -259,26 +274,43 @@ impl Nix {
         let path = store_path(path)?;
         self.with_store(builder, move |store| {
             let mut file = tempfile::tempfile()?;
-            store::export(&store, &[path].into(), &mut file)?;
+            store::export(&**store, &[path].into(), &mut file)?;
             file.rewind()?;
             Ok(File::from_std(file))
         })
         .await
     }
 
-    /// Calls `operation` with the store of `builder`.
+    /// Calls `operation` with a connection to the store of `builder`, and keeps the connection if it
+    /// succeeds.
     async fn with_store<T: Send + 'static>(
         &self,
         builder: Builder<'_>,
-        operation: impl FnOnce(Daemon) -> Result<T> + Send + 'static,
+        operation: impl FnOnce(&Arc<Daemon>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let Some(host) = builder else { return with_store(print, operation).await };
-        let mut ssh = process::Command::new("ssh");
-        ssh.args(self.ssh.arguments().split(' ')).arg(format!("root@{host}"));
-        // The `PATH` of a login does not contain it on macOS.
-        ssh.args(["/run/current-system/sw/bin/nix-daemon", "--stdio"]);
-        let result = spawn_blocking(|| operation(Daemon::spawn(ssh, Box::new(print))?)).await?;
-        result.with_context(|| format!("`{host}`"))
+        let idle = self.idle().get_mut(&builder.cloned()).and_then(Vec::pop);
+        let ssh = builder.map(|host| {
+            let mut ssh = process::Command::new("ssh");
+            ssh.args(self.ssh.arguments().split(' ')).arg(format!("root@{host}"));
+            // The `PATH` of a login does not contain it on macOS.
+            ssh.args(["/run/current-system/sw/bin/nix-daemon", "--stdio"]);
+            ssh
+        });
+        let used = spawn_blocking(move || {
+            let store = match (idle, ssh) {
+                (Some(store), _) => store,
+                (None, None) => Arc::new(Daemon::connect(SOCKET, "/", Box::new(print))?),
+                (None, Some(ssh)) => Arc::new(Daemon::spawn(ssh, Box::new(print))?),
+            };
+            let result = operation(&store)?;
+            anyhow::Ok((store, result))
+        });
+        let (store, result) = match builder {
+            None => used.await??,
+            Some(host) => used.await?.with_context(|| format!("`{host}`"))?,
+        };
+        self.idle().entry(builder.cloned()).or_default().push(store);
+        Ok(result)
     }
 }
 

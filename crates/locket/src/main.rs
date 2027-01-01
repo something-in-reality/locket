@@ -129,9 +129,6 @@ fn main() -> ExitCode {
 }
 
 async fn execute(command: Command) -> Result<ExitCode> {
-    if matches!(command, Command::Deploy { .. } | Command::Diff) {
-        Nix::start_named().await?;
-    }
     match command {
         Command::New { name } => new::locket(&name).await?,
         Command::Deploy { deletes } => {

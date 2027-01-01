@@ -79,8 +79,8 @@ impl Linked {
 }
 
 /// Connects to the log.
-pub(crate) async fn open() -> Result<Locket<impl Log>> {
-    let (key, nix) = (key::locket()?, Nix::new()?);
+pub(crate) async fn open(nix: Nix) -> Result<Locket<impl Log>> {
+    let key = key::locket()?;
     let declared = nix.configuration().await?;
     let host = declared.log.hosts[0].clone();
     let net = Net::locket(key.clone(), Public::default()).await?;
@@ -88,12 +88,13 @@ pub(crate) async fn open() -> Result<Locket<impl Log>> {
     Ok(Locket { key, nix, declared, log, providers: Vec::new() })
 }
 
-/// Connects to the log, and loads the providers, which only print what would change if `shows` is set.
+/// Starts the program that the flake names, connects to the log, and loads the providers, which only
+/// print what would change if `shows` is set.
 ///
 /// A log that does not answer can lack the machine of its host, which is then made first.
 // r[provider.first]
 pub(crate) async fn apply(shows: bool, deletes: &[String]) -> Result<Locket<impl Log>> {
-    let mut locket = open().await?;
+    let mut locket = open(Nix::start_named().await?).await?;
     let Locket { key, nix, declared, .. } = &locket;
     let load = async {
         let all: BTreeMap<_, nix::Provider> = nix.describe("providers").await?;
@@ -230,6 +231,8 @@ impl<L: Log> Locket<L> {
         self.make_machines().await?;
         self.build(&mut hosts, &deployed, &linked).await?;
         self.store(&mut hosts, &deployed, &linked).await?;
+        // The log has everything, and a host that switches can end its connection.
+        self.nix.release();
         let Linked { declared, records, .. } = &linked;
 
         let number = deployed.configuration.number + 1;

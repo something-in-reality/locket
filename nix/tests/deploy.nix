@@ -1,7 +1,8 @@
 # A user whom Nix does not trust deploys two hosts of another platform. One is a mirror, and the other one, which has the log,
 # is lost.
 #
-# No public cache has the systems.
+# No public cache has the systems. Every build, and every path that is added, finds too little free space, and the Nix daemon
+# deletes what nothing uses.
 { self, pkgs }:
 let
   inherit (pkgs) lib;
@@ -130,6 +131,9 @@ let
       virtualisation = {
         cores = 2;
         memorySize = 1536;
+        # Without the other paths of the builder, which a collection would delete one by one.
+        useNixStoreImage = true;
+        writableStore = true;
       };
       networking = {
         firewall.enable = false;
@@ -139,7 +143,11 @@ let
           interface = "eth1";
         };
       };
-      nix.settings.substituters = lib.mkForce [ ];
+      nix.settings = {
+        substituters = lib.mkForce [ ];
+        min-free = 1000000000000000;
+        min-free-check-interval = 0;
+      };
       environment.systemPackages = [
         locket
         pkgs.git
@@ -182,7 +190,13 @@ pkgs.testers.runNixOSTest {
       # The test starts each backup and each copy.
       systemd.timers.restic-backups-state.wantedBy = lib.mkForce [ ];
       systemd.timers.mirror.wantedBy = lib.mkForce [ ];
-      virtualisation.additionalPaths = [ flake ];
+      # A collection keeps what the system references.
+      system.extraDependencies = [
+        flake
+        first
+        second
+        last
+      ];
     };
   };
   testScript = ''
@@ -200,7 +214,8 @@ pkgs.testers.runNixOSTest {
 
     def join(host, description):
         """Gives a host its credential for a configuration."""
-        credential = alice(f"cp --no-preserve=mode {description} description && locket key {host.name}")
+        alice(f"cp --no-preserve=mode {description} description && locket key {host.name} > ~/credential")
+        credential = laptop.succeed("cat ~alice/credential")
         host.succeed(f"echo '{credential}' > /var/lib/credential.json && systemctl restart locket")
         host.wait_for_file("/run/locket/backup", timeout=long)
 

@@ -7,11 +7,15 @@ use jiff::tz::TimeZone;
 use locket_core::{Author, Configuration, Event, Key, Log, Position, PublicKey, Record, Signed};
 use locket_runtime::Shape;
 
-use crate::{deploy, nix::short};
+use crate::{
+    deploy,
+    nix::{Nix, short},
+};
 
 /// Prints the current value of each key, or follows all events whose keys start with `key`.
 pub(crate) async fn print(key: Option<String>) -> Result<()> {
-    let locket = deploy::open().await?;
+    let locket = deploy::open(Nix::new()?).await?;
+    locket.nix.release();
     locket.wait().await;
     let deploy::Locket { key: locket, log, .. } = locket;
     let mut shapes = Shape::core().clone();

@@ -69,8 +69,8 @@
               outputHashes = {
                 "git+https://github.com/nix-community/harmonia?rev=e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" =
                   "sha256-VDbvPVVifzPe3ol1knzSQllu6msWIKcNyhM2DHAz+xk=";
-                "git+https://github.com/something-in-reality/nyx?rev=9fa6b04b400bf2043f845fccf7b6ef26303ba684#9fa6b04b400bf2043f845fccf7b6ef26303ba684" =
-                  "sha256-tVL0YCh6a2chFkBlmez+w7sZsS47PpYt57eIX/HlTno=";
+                "git+https://github.com/something-in-reality/nyx?rev=4adc6d99da1865536fdf8e70275c8a7845273cab#4adc6d99da1865536fdf8e70275c8a7845273cab" =
+                  "sha256-i38ujP1WiMr2xebTiHDDmQPFeURAjakx/Hs7+GdkJz8=";
               };
               cargoLockList = [
                 ./Cargo.lock
