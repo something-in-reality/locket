@@ -215,13 +215,10 @@ pub(crate) async fn load(
                 hasher.as_mut().map(|hasher| hasher.update(part));
             }
             (None, _) if length > 0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-            (None, Some(hasher)) if Digest::from(hasher.finalize()) != digest => {
-                let message = format!("the blob {digest} is damaged");
-                return Err(io::Error::new(io::ErrorKind::InvalidData, message));
-            }
+            (None, Some(hasher)) => digest.verify(hasher.finalize())?,
             _ => {}
         }
-        Ok(part.map(|part| (part, (parts, length, hasher))))
+        Ok::<_, io::Error>(part.map(|part| (part, (parts, length, hasher))))
     });
     Some(StreamReader::new(parts))
 }

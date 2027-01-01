@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeSet, marker::PhantomData, str::FromStr};
+use std::{cell::RefCell, collections::BTreeSet, io, marker::PhantomData, str::FromStr};
 
 use bytes::Bytes;
 use derive_more::{Debug, Display, From, Into};
@@ -30,6 +30,20 @@ use crate::{Key, Record};
 #[from([u8; 32], blake3::Hash)]
 #[into([u8; 32])]
 pub struct Digest([u8; 32]);
+
+impl Digest {
+    /// Checks that `contents` is the digest of what has been read of the blob `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of the kind `InvalidData` if it is another one.
+    pub fn verify(self, contents: impl Into<Self>) -> io::Result<()> {
+        if self == contents.into() {
+            return Ok(());
+        }
+        Err(io::Error::new(io::ErrorKind::InvalidData, format!("the blob {self} is damaged")))
+    }
+}
 
 impl FromStr for Digest {
     type Err = blake3::HexError;

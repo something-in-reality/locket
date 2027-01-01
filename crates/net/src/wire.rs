@@ -94,12 +94,11 @@ pub(crate) fn receive_blob(from: RecvStream, digest: Option<Digest>) -> impl Asy
         let part: Bytes = receive(&mut from).await?;
         if let Some((digest, hasher)) = &mut expected {
             hasher.update(&part);
-            if part.is_empty() && *digest != hasher.finalize().into() {
-                let message = format!("the blob {digest} is damaged");
-                return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+            if part.is_empty() {
+                digest.verify(hasher.finalize())?;
             }
         }
-        Ok((!part.is_empty()).then_some((part, (from, expected))))
+        Ok::<_, io::Error>((!part.is_empty()).then_some((part, (from, expected))))
     }))
 }
 
