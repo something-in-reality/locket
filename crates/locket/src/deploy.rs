@@ -297,7 +297,10 @@ impl<L: Log> Locket<L> {
             }
         }
         // Another release can encode this part in another way.
-        let declared = configuration.declared.decode().unwrap_or_default();
+        let declared = configuration.declared.decode().unwrap_or_else(|error| {
+            eprintln!("the apps of deployment {} can't be read: {error}", configuration.number);
+            Declared::default()
+        });
         Ok(Deployed { position: page.position, configuration, declared, shapes })
     }
 
