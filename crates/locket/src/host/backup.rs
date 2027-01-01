@@ -9,7 +9,7 @@ use locket_net::{Net, Protocol};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional};
 use tokio::{net::UnixListener, time::sleep, try_join};
 
-use super::machine::{Machine, Native};
+use super::machine::{Machine, Native, connect};
 
 /// The directory in which the programs write a [`Saved`] in JSON after they have succeeded.
 const SAVED: &str = "/var/lib/locket/saved";
@@ -69,7 +69,7 @@ pub(super) async fn serve(
         _ if net.state().await.borrow().declared.mirrors.contains(host) => String::new(),
         _ => return Err(io::ErrorKind::PermissionDenied.into()),
     };
-    let mut rclone = Native.connect("/run/backup.socket").await?;
+    let mut rclone = connect("/run/backup.socket").await?;
     rclone.write_all(format!("{repository}\n").as_bytes()).await?;
     copy_bidirectional(stream, &mut rclone).await
 }

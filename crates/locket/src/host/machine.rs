@@ -53,9 +53,15 @@ pub(crate) trait Machine {
     ) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Send + Unpin + 'static> {
         tempfile::tempfile().map(fs::File::from_std)
     }
+}
 
-    /// Connects to `address`, the path of a Unix socket or an IP address with a port.
-    async fn connect(&self, address: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin>;
+/// Connects to `address`, the path of a Unix socket or an IP address with a port.
+pub(crate) async fn connect(address: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    if address.starts_with('/') {
+        Ok(Either::Left(UnixStream::connect(address).await?))
+    } else {
+        Ok(Either::Right(TcpStream::connect(address).await?))
+    }
 }
 
 /// The machine of this process.
@@ -109,14 +115,6 @@ impl Machine for Native {
         fs::set_permissions(&file, Permissions::from_mode(mode)).await?;
         file.persist(path)?;
         Ok(())
-    }
-
-    async fn connect(&self, address: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-        if address.starts_with('/') {
-            Ok(Either::Left(UnixStream::connect(address).await?))
-        } else {
-            Ok(Either::Right(TcpStream::connect(address).await?))
-        }
     }
 }
 

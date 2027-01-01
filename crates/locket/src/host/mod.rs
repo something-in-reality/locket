@@ -34,7 +34,7 @@ use tokio::{
 };
 
 use self::apps::{Apps, Served};
-use self::machine::{Machine, Native};
+use self::machine::{Machine, Native, connect};
 pub(crate) use self::system::PARTS;
 
 /// The log, once the log host has opened it.
@@ -193,7 +193,7 @@ async fn accept(net: Net, peer: Author, protocol: Protocol, mut stream: Stream) 
         match (protocol, &peer) {
             (Protocol::Login, _) => {
                 let address = env::var("LOCKET_SSHD").map_err(io::Error::other)?;
-                let mut sshd = Native.connect(&address).await?;
+                let mut sshd = connect(&address).await?;
                 tokio::io::copy_bidirectional(&mut stream, &mut sshd).await.map(drop)
             }
             (Protocol::Web, _) => {

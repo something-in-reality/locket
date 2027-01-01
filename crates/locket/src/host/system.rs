@@ -475,7 +475,7 @@ mod tests {
 
     use locket_core::{Author, Position};
     use locket_log::{Store, storage};
-    use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
+    use tokio::io::AsyncRead;
 
     use super::*;
 
@@ -526,10 +526,6 @@ mod tests {
 
         async fn write(&self, _: &Path, _: &[u8], _: Option<&str>) -> io::Result<()> {
             unreachable!()
-        }
-
-        async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-            Err::<DuplexStream, _>(io::ErrorKind::Unsupported.into())
         }
     }
 

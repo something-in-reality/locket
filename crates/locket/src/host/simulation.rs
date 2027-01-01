@@ -696,10 +696,6 @@ impl Machine for Simulated {
     ) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Send + Unpin + 'static> {
         Ok(io::Cursor::new(Vec::new()))
     }
-
-    async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-        Err::<tokio::io::DuplexStream, _>(io::ErrorKind::Unsupported.into())
-    }
 }
 
 /// Has no network and no programs.

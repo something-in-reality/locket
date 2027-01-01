@@ -41,7 +41,7 @@ mod tests {
     use locket_log::{Store, storage};
     use rand::{RngExt, SeedableRng, rngs::StdRng};
     use tokio::{
-        io::{AsyncRead, AsyncWrite, DuplexStream},
+        io::AsyncRead,
         runtime::Builder,
         task::{LocalSet, spawn_local},
         time::{sleep, timeout},
@@ -229,10 +229,6 @@ mod tests {
             sleep(Duration::from_millis(100)).await;
             self.world().files.insert(path.into(), (contents.into(), owner.map(Into::into)));
             Ok(())
-        }
-
-        async fn connect(&self, _: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-            Err::<DuplexStream, _>(io::ErrorKind::Unsupported.into())
         }
     }
 
