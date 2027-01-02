@@ -5,6 +5,7 @@ use std::{io, path::Path, sync::Arc};
 use futures::StreamExt;
 use locket_core::Target;
 use locket_net::Protocol;
+use proxy_header::{ParseConfig, ProxiedAddress, ProxyHeader, io::ProxiedStream};
 use rustls::{ServerConfig, crypto::aws_lc_rs::default_provider, server::Acceptor};
 use rustls_acme::{AcmeConfig, ResolvesServerCertAcme, UseChallenge, caches::DirCache};
 use tokio::{
@@ -90,6 +91,9 @@ impl Web {
     /// Serves a connection that begins with TLS, of a visitor or from another host. The name in its
     /// first message decides whether this host ends TLS, or passes every byte on to a service that
     /// has its own certificate. What another host passes on is for a service of this one.
+    ///
+    /// The service first receives a header of the PROXY protocol with the address of the visitor. The
+    /// host that the visitor has reached writes it, and another one passes it on.
     pub(crate) async fn serve_tls(
         &self,
         stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -97,10 +101,20 @@ impl Web {
     ) -> Result<(), Ended> {
         let end = Instant::now() + HEAD;
         let mut received = Vec::new();
+        if let Some(Visitor { address, local, .. }) = visitor {
+            let header = ProxyHeader::with_address(ProxiedAddress::stream(address, local));
+            header.encode_v2(&mut received).expect("both addresses are of one connection");
+        }
         let stream = InspectReader::new(stream, |bytes| received.extend_from_slice(bytes));
+        let stream = if visitor.is_some() {
+            ProxiedStream::unproxied(stream)
+        } else {
+            let header = ProxiedStream::create_from_tokio(stream, ParseConfig::default());
+            timeout_at(end, header).await??
+        };
         let start = timeout_at(end, LazyConfigAcceptor::new(Acceptor::default(), stream)).await??;
         let name = start.client_hello().server_name().unwrap_or_default().to_ascii_lowercase();
-        let (hello, mut stream) = (start.accepted, start.io.into_inner());
+        let (hello, mut stream) = (start.accepted, start.io.into_inner().into_inner());
         let mut service = match (self.target(&name, "/"), visitor) {
             (Ok((Target::Tls(port), None)), _) => Either::Left(connect(port).await?),
             (Ok((Target::Tls(_), Some(host))), Some(_)) => {

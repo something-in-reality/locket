@@ -85,7 +85,12 @@ in
             };
             tls = lib.mkOption {
               type = lib.types.port;
-              description = "The port of a service that has its own certificate. Its address is a public name without a path.";
+              description = ''
+                The port of a service that has its own certificate. Its address is a public name without a path. Every
+                connection begins with a header of the PROXY protocol, version 2, with the address of the visitor. The
+                service must accept it at this port, and only from 127.0.0.1. For a service that can't read it, use
+                `port`, and the host makes the certificate.
+              '';
             };
           }
         )
@@ -98,7 +103,7 @@ in
       description = ''
         The addresses of the services of this host, and their ports at the loopback address. They are reached like the
         addresses of apps. A service answers HTTP, or it has its own certificate and receives the connections with TLS
-        for its name as they are.
+        for its name as they are, after a header of the PROXY protocol.
       '';
     };
     records = lib.mkOption {

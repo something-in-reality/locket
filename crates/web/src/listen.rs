@@ -3,7 +3,7 @@
 use std::{
     future::pending,
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -11,9 +11,16 @@ use std::{
 use locket_net::RELAY;
 use rustls_acme::AcmeConfig;
 use socket2::{SockRef, TcpKeepalive};
-use tokio::{net::TcpListener, time::sleep};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::sleep,
+};
 
-use crate::{Web, connection::serve, proxy::Visitor};
+use crate::{
+    Web,
+    connection::{Ended, serve},
+    proxy::Visitor,
+};
 
 /// The number of connections of visitors at a time, which is enough for some hundred players of a
 /// game with a WebSocket and a few connections of the browser each. The log is in this process, and
@@ -77,18 +84,28 @@ impl Web {
             let web = self.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                let visitor = Visitor { address: address.ip().to_canonical(), is_secure };
-                let _ = stream.set_nodelay(true);
-                let _ = SockRef::from(&stream).set_tcp_keepalive(&KEEPALIVE);
-                let served = if is_secure {
-                    web.serve_tls(stream, Some(visitor)).await
-                } else {
-                    serve(stream, |request| web.answer(request, visitor)).await
-                };
-                if let Err(error) = served {
+                if let Err(error) = web.serve_visitor(stream, address, is_secure).await {
                     tracing::debug!("the connection of a visitor ended: {error}");
                 }
             });
+        }
+    }
+
+    async fn serve_visitor(
+        &self,
+        stream: TcpStream,
+        address: SocketAddr,
+        is_secure: bool,
+    ) -> Result<(), Ended> {
+        stream.set_nodelay(true)?;
+        SockRef::from(&stream).set_tcp_keepalive(&KEEPALIVE)?;
+        let canonical = |it: SocketAddr| SocketAddr::new(it.ip().to_canonical(), it.port());
+        let (address, local) = (canonical(address), canonical(stream.local_addr()?));
+        let visitor = Visitor { address, local, is_secure };
+        if is_secure {
+            self.serve_tls(stream, Some(visitor)).await
+        } else {
+            serve(stream, |request| self.answer(request, visitor)).await
         }
     }
 }

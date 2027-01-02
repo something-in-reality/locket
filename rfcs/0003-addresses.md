@@ -35,7 +35,7 @@ visitor ── example.org ──> server ── the locket's network ──> wo
 - `example.org/charts` is the app `charts`, and every other path of `example.org` is the app `blog`.
 - An address below `localhost` is private. It is served on each host of the locket at the loopback address, to programs on that host only. `http://notes.localhost` works in the browser of `workstation`, wherever the app runs.
 - A module can give the service at a local port an address too: `services.locket.addresses."photos.example.org" = 2342;`. The service can use WebSockets.
-- A service that has its own certificate states the port at which it ends TLS: `services.locket.addresses."mail.example.org".tls = 8443;`. It receives the connections for this name as they are, so it does not need port 443, not even to order its certificate.
+- A service that has its own certificate states the port at which it ends TLS: `services.locket.addresses."mail.example.org".tls = 8443;`. It receives the connections for this name as they are, so it does not need port 443, not even to order its certificate. Before the bytes of a visitor, it receives their address by the PROXY protocol, which it has to accept at this port.
 - A module that provides a service of its own, such as mail, opens its other ports as in any NixOS module, and states its records.
 
 ```text
@@ -105,11 +105,13 @@ A website that a person visits can make the browser send requests to an address 
 
 ### Services with their own certificate
 
-A visitor names the domain in the first message of TLS, the `ClientHello`. If the address of the domain is that of a service with its own certificate, the proxy passes on this message and all following bytes unread, to this host or to another one, whatever protocol the visitor offers. So the service can answer the challenge `tls-alpn-01` by itself. Its address is a whole domain, which no other address can be below, and `locket deploy` rejects another one. The service does not learn the IP address of the visitor. At port 80, a request to the domain is redirected to HTTPS.
+A visitor names the domain in the first message of TLS, the `ClientHello`. If the address of the domain is that of a service with its own certificate, the proxy passes on this message and all following bytes unread, to this host or to another one, whatever protocol the visitor offers. So the service can answer the challenge `tls-alpn-01` by itself. Its address is a whole domain, which no other address can be below, and `locket deploy` rejects another one. At port 80, a request to the domain is redirected to HTTPS.
+
+The service sees a connection from 127.0.0.1, but it needs the address of the visitor, for example to block one that guesses passwords. So every connection begins with a header of the [PROXY protocol](https://www.haproxy.org/download/3.3/doc/proxy-protocol.txt), version 2, which servers such as nginx, HAProxy, Caddy, Stalwart, Postfix and Dovecot read. The host that the visitor reaches writes it, and passes it on to the host of the service. Whoever can send such a header can state any address, so the service must accept it at this port only, and only from 127.0.0.1. A service that cannot read it has a plain port, and the proxy ends TLS for it.
 
 The DNS record of such an address is not `proxied` (RFC 0002), since Cloudflare would end TLS.
 
-> `r[proxy.tls]` A connection to port 443 whose `ClientHello` has the domain of a service with its own certificate MUST reach this service with every byte that the visitor has sent. One with an unknown domain or none MUST be refused.
+> `r[proxy.tls]` A connection to port 443 whose `ClientHello` has the domain of a service with its own certificate MUST reach this service with every byte that the visitor has sent, after a PROXY header with the address of the visitor. A connection that does not begin with a `ClientHello`, such as one with a PROXY header of the visitor, MUST NOT reach it. One with an unknown domain or none MUST be refused.
 
 ### Certificates
 
@@ -151,7 +153,7 @@ Every other host publishes only its relay, so whoever knows its endpoint ID does
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.
 - A link on a website to an address below `localhost` does not work, since the browser marks it like any other request of the site.
 - An app can't accept a WebSocket, since it answers with a whole response.
-- A service with its own certificate does not know who visits.
+- A service that cannot read the PROXY protocol cannot end TLS itself, for example to check certificates of its visitors.
 
 ## Rationale and alternatives
 
@@ -166,6 +168,8 @@ Every other host publishes only its relay, so whoever knows its endpoint ID does
 **Why does the rule for origins not apply to public addresses?** It prevents that a website uses what a visitor may do and it may not. Every visitor of a public address may do the same, so the rule would only reject requests that are permitted, such as those of a form on another site. It has to apply where a visitor is recognized.
 
 **Why `tls = <port>`, and not `{ port = <port>; tls = true; }`?** A service has one port, which speaks HTTP or TLS. The proxy ends TLS for all others, so `tls = true` could be read as the opposite of what it does.
+
+**Why does a service with its own certificate always receive a PROXY header?** With an option, a service whose module does not set it would take every visitor for a program of its host, which many servers trust. A service that does not expect the header accepts no connection, which is noticed at once.
 
 **Why does the relay have no name?** A name needs a DNS record and a certificate, and with several public hosts it does not say which of them a host is connected to.
 

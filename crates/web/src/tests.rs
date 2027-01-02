@@ -33,7 +33,11 @@ use locket_core::{
 };
 use locket_log::{Store, storage};
 use locket_net::{Net, Protocol, RELAY, Stream};
-use rustls::{ClientConfig, RootCertStore, ServerConfig, crypto::aws_lc_rs::default_provider};
+use proxy_header::{ParseConfig, ProxiedAddress, ProxyHeader, io::ProxiedStream};
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig,
+    crypto::aws_lc_rs::default_provider,
+};
 use rustls_acme::{AcmeConfig, caches::DirCache};
 use serde_json::json;
 use tokio::{
@@ -171,7 +175,8 @@ impl Locket {
 /// Returns a visitor from outside, or a program of the host.
 fn visitor(is_outside: bool, is_secure: bool) -> Visitor {
     let address = if is_outside { [192, 0, 2, 7] } else { [127, 0, 0, 1] };
-    Visitor { address: address.into(), is_secure }
+    let local = ([203, 0, 113, 9], if is_secure { 443 } else { 80 });
+    Visitor { address: (address, 50000).into(), local: local.into(), is_secure }
 }
 
 impl Host {
@@ -589,6 +594,11 @@ async fn a_service_with_its_own_certificate_receives_the_connection_unread() {
         while let Ok((stream, _)) = listener.accept().await {
             let acceptor = acceptor.clone();
             tokio::spawn(async move {
+                let config = ParseConfig { allow_v1: false, ..ParseConfig::default() };
+                let stream = ProxiedStream::create_from_tokio(stream, config).await.unwrap();
+                let Visitor { address, local, .. } = visitor(true, true);
+                let expected = ProxiedAddress::stream(address, local);
+                assert_eq!(stream.proxy_header().proxied_address(), Some(&expected));
                 let mut stream = acceptor.accept(stream).await.unwrap();
                 let received = stream.read_u8().await.unwrap();
                 stream.write_u8(received + 1).await.unwrap();
@@ -625,6 +635,67 @@ async fn a_service_with_its_own_certificate_receives_the_connection_unread() {
         assert_eq!(answer, (308, "https://mail.example.org/a".to_owned()));
     }
     assert_eq!(server.send(true, true, request()).await.0, 421);
+}
+
+/// Returns the first message of a visitor that asks for a name.
+fn client_hello(name: &'static str) -> Vec<u8> {
+    let client = CaTlsConfig::insecure_skip_verify();
+    let client = client.client_config(Arc::new(default_provider())).unwrap();
+    let mut client = ClientConnection::new(Arc::new(client), name.try_into().unwrap()).unwrap();
+    let mut hello = Vec::new();
+    client.write_tls(&mut hello).unwrap();
+    hello
+}
+
+// r[proxy.tls]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_with_its_own_certificate_receives_the_address_of_a_visitor() {
+    let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = Target::Tls(service.local_addr().unwrap().port());
+    let locket = Locket::new(&[], &[("mail.example.org", "server", port)]).await;
+    let (_task, mut listeners) = listen(locket.host("server").await.web);
+    let port = loop {
+        if let (443, address) = listeners.recv().await.unwrap() {
+            break address.port();
+        }
+    };
+    for address in [IpAddr::from(Ipv4Addr::LOCALHOST), Ipv6Addr::LOCALHOST.into()] {
+        let mut visitor = TcpStream::connect((address, port)).await.unwrap();
+        let hello = client_hello("mail.example.org");
+        visitor.write_all(&hello).await.unwrap();
+        let accepted = timeout(Duration::from_secs(10), service.accept()).await;
+        let (stream, _) = accepted.unwrap().unwrap();
+        let config = ParseConfig::default();
+        let mut stream = ProxiedStream::create_from_tokio(stream, config).await.unwrap();
+        let (source, destination) = (visitor.local_addr(), visitor.peer_addr());
+        let expected = ProxiedAddress::stream(source.unwrap(), destination.unwrap());
+        assert_eq!(stream.proxy_header().proxied_address(), Some(&expected));
+        let mut received = vec![0; hello.len()];
+        stream.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, hello);
+    }
+}
+
+// r[proxy.tls]
+#[tokio::test]
+async fn a_visitor_cannot_state_an_address() {
+    let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = Target::Tls(service.local_addr().unwrap().port());
+    let locket = Locket::new(&[], &[("mail.example.org", "server", port)]).await;
+    let server = locket.host("server").await;
+    let stated = ProxiedAddress::stream(([127, 0, 0, 1], 1).into(), ([127, 0, 0, 1], 443).into());
+    let stated = ProxyHeader::with_address(stated);
+    let (mut text, mut binary) = (Vec::new(), Vec::new());
+    stated.encode_v1(&mut text).unwrap();
+    stated.encode_v2(&mut binary).unwrap();
+    for header in [text, binary] {
+        let (mut stream, accepted) = tokio::io::duplex(4096);
+        stream.write_all(&[header, client_hello("mail.example.org")].concat()).await.unwrap();
+        let ended = server.web.serve_tls(accepted, Some(visitor(true, true))).await;
+        assert!(ended.unwrap_err().to_string().contains("corrupt message"));
+    }
+    let accepted = timeout(Duration::from_millis(100), service.accept()).await;
+    assert!(accepted.is_err(), "the service has a connection");
 }
 
 // r[proxy.limit]
