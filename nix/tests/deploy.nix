@@ -306,9 +306,10 @@ pkgs.testers.runNixOSTest {
 
     with subtest("names what is not saved"):
         diff = alice("locket diff")
-        # The machines have no EFI, so the boot loader refuses each switch.
-        assert "! server       failed to switch: " in diff, diff
-        assert "! laptop       never saved\n! laptop/mirror never saved\n" in diff, diff
+        assert diff.endswith("\n! laptop       never saved\n! laptop/mirror never saved\n"), diff
+        # These machines have no boot loader.
+        # r[deploy.outcome]
+        assert "! server       failed to switch: " in diff and "no changes" not in diff, diff
         laptop.succeed("echo 1 > /home/alice/notes")
         laptop.succeed("systemctl start restic-backups-state", timeout=long)
         laptop.succeed("systemctl start mirror", timeout=long)
