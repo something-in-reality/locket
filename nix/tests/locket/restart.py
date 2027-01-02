@@ -39,6 +39,8 @@ with subtest("everything continues after a reboot of the log host"):
     assert request() == "Alice: Welcome!\nAlice: Again\n200"
 
 with subtest("a host whose new kernel panics returns to the previous system"):
+    # The server keeps its new system only if another machine answers, and here `workstation` is the only one.
+    server.wait_for_unit("boot-complete.target", timeout=long)
     workstation.shutdown()
     # A new boot entry has three attempts.
     for _ in range(3):
