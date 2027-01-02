@@ -1,10 +1,10 @@
 use std::{
     collections::BTreeMap,
-    fmt,
     sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
 use bytes::Bytes;
+use derive_more::Debug;
 use http::{HeaderValue, StatusCode, Uri};
 use jiff::Timestamp;
 use locket_core::{
@@ -30,12 +30,14 @@ use crate::{
 ///
 /// The apps read the [`ordered`](Log::ordered) log. Their effects, which are requests to accounts
 /// and web responses, wait until the events before them are durable.
+#[derive(Debug)]
+#[debug("Runtime on {host}")]
 pub struct Runtime<L: 'static, O> {
-    host: HostName,
+    pub(crate) host: HostName,
     key: SecretKey,
     log: Arc<L>,
-    durable: Arc<L>,
-    outside: Arc<O>,
+    pub(crate) durable: Arc<L>,
+    pub(crate) outside: Arc<O>,
 }
 
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
@@ -77,23 +79,11 @@ impl Compiled {
     }
 }
 
-/// A component that is linked to its arguments.
-struct Loaded<L: 'static> {
-    /// Remains in [`COMPILED`] while the app exists.
-    _compiled: Arc<Compiled>,
-    component: InstancePre<State<L>>,
-    service: Option<ServicePre<State<L>>>,
-    rules: rules::App,
-    /// The shape of the values and the function of each handler.
-    handlers: Vec<(Shape, ComponentExportIndex)>,
-    accounts: BTreeMap<String, Account>,
-}
-
 impl<L: Log + 'static, O: Outside> Runtime<L, O> {
     /// Creates a runtime on the host `host`, which has the key `key`.
-    pub fn new(host: HostName, key: SecretKey, log: L, outside: O) -> Self {
+    pub fn new(host: HostName, key: SecretKey, log: L, outside: O) -> Arc<Self> {
         let (log, durable, outside) = (Arc::new(log.ordered()), Arc::new(log), Arc::new(outside));
-        Self { host, key, log, durable, outside }
+        Arc::new(Self { host, key, log, durable, outside })
     }
 
     /// Loads an app of a configuration, and links it to its arguments.
@@ -105,45 +95,14 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
     /// Returns an error if the log does not have the component, if [`link`](crate::link) would
     /// reject the app, or if the token of an account is not encrypted for this host.
     pub async fn load(
-        &self,
+        self: &Arc<Self>,
         name: AppName,
         app: &core::App,
         configuration: &Event,
     ) -> Result<App<L, O>> {
-        Ok(App {
-            loaded: self.link(&name, app, configuration.position).await?,
-            name,
-            configuration: configuration.position,
-            secret: blake3::hash(&postcard::to_stdvec(&configuration.value)?),
-            host: self.host.clone(),
-            log: self.log.clone(),
-            durable: self.durable.clone(),
-            outside: self.outside.clone(),
-        })
-    }
-
-    /// Runs the commands of an app for this host, if a configuration contains `app` and permits them.
-    #[must_use]
-    pub fn commands(
-        &self,
-        name: AppName,
-        app: core::App,
-    ) -> Option<impl Future<Output = ()> + Send + use<L, O>> {
-        let (host, log, outside) = (self.host.clone(), self.durable.clone(), self.outside.clone());
-        let is_permitted = app.arguments.values().any(|it| *it == Argument::Root(host.clone()));
-        is_permitted
-            .then_some(async move { commands(&log, &outside, &name, &host, &app.hosts).await })
-    }
-
-    async fn link(
-        &self,
-        name: &AppName,
-        app: &core::App,
-        configuration: Position,
-    ) -> Result<Loaded<L>> {
         let compiled = Compiled::load(&*self.log, app.component).await?;
         let Compiled { world, component } = &*compiled;
-        let linker = linker(&ENGINE, name, world, &app.arguments)?;
+        let linker = linker(&ENGINE, &name, world, &app.arguments)?;
         let mut accounts = BTreeMap::new();
         for (account, argument) in &app.arguments {
             let Argument::Account { origin, token } = argument else { continue };
@@ -154,8 +113,8 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
             let origin = origin.parse::<Uri>()?;
             accounts.insert(account.clone(), Account { origin, authorization });
         }
-        let key = Signed::<Configuration>::key("");
-        let mut rules = rules::App { key, configuration, handlers: Vec::new() };
+        let (key, position) = (Signed::<Configuration>::key(""), configuration.position);
+        let mut rules = rules::App { key, configuration: position, handlers: Vec::new() };
         let mut handlers = Vec::new();
         for (ty, EventType { interface, shape, .. }) in &world.handles {
             let interface = component.get_export_index(None, interface);
@@ -165,8 +124,8 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
             rules.handlers.push(Handler {
                 // An app receives the outcomes of its own effects.
                 events: match ty.as_str() {
-                    Answer::TYPE => Answer::key(name),
-                    Output::TYPE => Output::key(name),
+                    Answer::TYPE => Answer::key(&name),
+                    Output::TYPE => Output::key(&name),
                     ty => ty.into(),
                 },
                 handled: Handled::key(&id),
@@ -176,7 +135,33 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
         }
         let component = linker.instantiate_pre(component)?;
         let service = world.web.then(|| ServicePre::new(component.clone())).transpose()?;
-        Ok(Loaded { _compiled: compiled, component, service, rules, handlers, accounts })
+        let secret = blake3::hash(&postcard::to_stdvec(&configuration.value)?);
+        let (configuration, runtime) = (position, Arc::clone(self));
+        Ok(App {
+            name,
+            configuration,
+            secret,
+            runtime,
+            _compiled: compiled,
+            component,
+            service,
+            rules,
+            handlers,
+            accounts,
+        })
+    }
+
+    /// Runs the commands of an app for this host, if a configuration contains `app` and permits them.
+    #[must_use]
+    pub fn commands(
+        self: &Arc<Self>,
+        name: AppName,
+        app: core::App,
+    ) -> Option<impl Future<Output = ()> + Send + use<L, O>> {
+        let runtime = Arc::clone(self);
+        let is_permitted =
+            app.arguments.values().any(|it| *it == Argument::Root(self.host.clone()));
+        is_permitted.then_some(async move { commands(&runtime, &name, &app.hosts).await })
     }
 }
 
@@ -184,16 +169,22 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
 ///
 /// Each call has a new instance of the component, and its events are one batch. A call whose reads
 /// have changed before the append is discarded and repeated.
+#[derive(Debug)]
+#[debug("App {name}")]
 pub struct App<L: 'static, O> {
     name: AppName,
     configuration: Position,
     /// The digest of the configuration, which only readers of the log know.
     secret: blake3::Hash,
-    host: HostName,
-    loaded: Loaded<L>,
-    log: Arc<L>,
-    durable: Arc<L>,
-    outside: Arc<O>,
+    runtime: Arc<Runtime<L, O>>,
+    /// Remains in [`COMPILED`] while the app exists.
+    _compiled: Arc<Compiled>,
+    component: InstancePre<State<L>>,
+    service: Option<ServicePre<State<L>>>,
+    rules: rules::App,
+    /// The shape of the values and the function of each handler.
+    handlers: Vec<(Shape, ComponentExportIndex)>,
+    accounts: BTreeMap<String, Account>,
 }
 
 impl<L: Log + 'static, O: Outside> App<L, O> {
@@ -205,9 +196,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     ///
     /// Dropping the future stops the app at any point, and running it again continues.
     pub async fn run(&self) {
-        let Self { name, host, durable, outside, .. } = self;
-        let requests = requests(durable, outside, name, host, &self.loaded.accounts);
-        tokio::join!(self.handle(), requests);
+        tokio::join!(self.handle(), requests(&self.runtime, &self.name, &self.accounts));
     }
 
     /// Answers a web request.
@@ -218,9 +207,10 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     ///
     /// Dropping the future ends the call. Its events may still be appended.
     pub async fn respond(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
-        let Some(service) = &self.loaded.service else { return status(StatusCode::NOT_FOUND) };
+        let Some(service) = &self.service else { return status(StatusCode::NOT_FOUND) };
         let (head, body) = request.into_parts();
-        let (seed, time) = (self.outside.seed(), self.outside.now());
+        let Runtime { log, durable, outside, .. } = &*self.runtime;
+        let (seed, time) = (outside.seed(), outside.now());
         let http::request::Parts { method, uri: url, headers, .. } = head;
         let visit = Encoded::new(&Visit { seed, time, method, url, headers, body });
         // The call receives what the blob contains.
@@ -228,7 +218,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         let digest = blake3::hash(visit.bytes()).into();
         loop {
             let states = [Signed::<Configuration>::key(""), Failed::key(&self.name)];
-            let page = self.log.read(&states, None).await;
+            let page = log.read(&states, None).await;
             // r[app.configuration]
             if !page.events.iter().any(|event| event.position == self.configuration) {
                 return status(StatusCode::SERVICE_UNAVAILABLE);
@@ -250,11 +240,11 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
             if batch.events.is_empty() {
                 // A call that only reads leaves nothing in the log.
                 batch.call = None;
-            } else if let Err(error) = self.durable.store(&visit.bytes()[..]).await {
+            } else if let Err(error) = durable.store(&visit.bytes()[..]).await {
                 tracing::error!("a web request can't be stored: {error}");
                 return status(StatusCode::INTERNAL_SERVER_ERROR);
             }
-            match self.durable.append(batch).await {
+            match durable.append(batch).await {
                 Ok(_) => return response,
                 Err(AppendError::Conflict) => {}
                 Err(error) => {
@@ -268,16 +258,16 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
     /// Handles the events after the positions of the app, one after another, until a call fails or
     /// there is a later configuration.
     async fn handle(&self) {
-        let Loaded { rules, handlers, component, .. } = &self.loaded;
+        let Self { rules, handlers, component, runtime, .. } = self;
         let (states, prefixes) = (rules.state(), rules.prefixes());
         let (mut events, mut known, mut read) = (Vec::new(), Vec::new(), Position::default());
         loop {
-            let state = self.log.read(&states, None).await;
+            let state = runtime.log.read(&states, None).await;
             let next = rules.next(&view(&state.events), &known, read);
             let (event, handler): (&Event, _) = match next {
                 Next::End => return,
                 Next::Read(after) => {
-                    let page = self.log.read(&prefixes, Some(after)).await;
+                    let page = runtime.log.read(&prefixes, Some(after)).await;
                     (known, events, read) = (view(&page.events), page.events, page.position);
                     continue;
                 }
@@ -295,7 +285,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
             if result.is_ok() {
                 let position = Handled { position: Some(event.position.into()) };
                 batch.events.insert(handled.clone(), Some(Encoded::new(&position)));
-                result = match self.log.append(batch.clone()).await {
+                result = match runtime.log.append(batch.clone()).await {
                     Ok(_) | Err(AppendError::Conflict) => Ok(()),
                     Err(error) => Err(error.to_string()),
                 };
@@ -303,7 +293,7 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
             if let Err(reason) = result {
                 batch.events = [(failed.clone(), Some(Encoded::new(&Failed { reason })))].into();
                 // On a conflict, the event is handled again.
-                let _ = self.log.append(batch).await;
+                let _ = runtime.log.append(batch).await;
             }
         }
     }
@@ -321,9 +311,10 @@ impl<L: Log + 'static, O: Outside> App<L, O> {
         let mut batch = Batch::after(after);
         batch.call = Some(Call { app, configuration, input });
         batch.reads.extend(reads);
-        let outside = Arc::clone(&self.outside);
+        let Runtime { log, outside, .. } = &*self.runtime;
+        let (log, outside) = (Arc::clone(log), Arc::clone(outside));
         let now = Box::new(move || outside.now());
-        Transaction { log: Arc::clone(&self.log), now, time, seed, batch: Mutex::new(batch) }
+        Transaction { log, now, time, seed, batch: Mutex::new(batch) }
     }
 }
 
@@ -380,16 +371,4 @@ fn status(status: StatusCode) -> http::Response<Bytes> {
     let mut response = http::Response::default();
     *response.status_mut() = status;
     response
-}
-
-impl<L: 'static, O> fmt::Debug for Runtime<L, O> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Runtime").field("host", &self.host).finish_non_exhaustive()
-    }
-}
-
-impl<L: 'static, O> fmt::Debug for App<L, O> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("App").field("name", &self.name).finish_non_exhaustive()
-    }
 }

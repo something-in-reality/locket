@@ -19,7 +19,7 @@ use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::{Result, ensure};
 
-use crate::blob;
+use crate::{Runtime, blob};
 
 /// The contents of a request or a response, which are read while they are transferred.
 pub type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -124,10 +124,8 @@ async fn perform<L: Log + 'static, E: Record, O: Record + Send, F>(
 /// The host that has published a request sends it at once. Every other host that runs the app
 /// sends it if there is no answer after [`DELAY`], so a request can be sent twice.
 pub(crate) async fn requests<L: Log + 'static, O: Outside>(
-    log: &Arc<L>,
-    outside: &Arc<O>,
+    Runtime { host, durable: log, outside, .. }: &Runtime<L, O>,
     app: &AppName,
-    host: &HostName,
     accounts: &BTreeMap<String, Account>,
 ) {
     perform(log, Request::key(app), |event, request| {
@@ -143,10 +141,8 @@ pub(crate) async fn requests<L: Log + 'static, O: Outside>(
 // r[effect.root]
 /// Runs the commands of an app for this host, which the configuration permits to the app on `hosts`.
 pub(crate) async fn commands<L: Log + 'static, O: Outside>(
-    log: &Arc<L>,
-    outside: &Arc<O>,
+    Runtime { host, durable: log, outside, .. }: &Runtime<L, O>,
     app: &AppName,
-    host: &HostName,
     hosts: &BTreeSet<HostName>,
 ) {
     let prefix = Command::key(format_args!("{app}/{host}"));

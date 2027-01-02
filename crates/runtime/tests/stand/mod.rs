@@ -626,7 +626,7 @@ impl Locket {
         self.log.of(Author::Host(host(name)))
     }
 
-    pub(crate) fn runtime<O: Outside>(&self, name: &str, outside: O) -> Runtime<Memory, O> {
+    pub(crate) fn runtime<O: Outside>(&self, name: &str, outside: O) -> Arc<Runtime<Memory, O>> {
         Runtime::new(host(name), key(&host(name)), self.log(name), outside)
     }
 

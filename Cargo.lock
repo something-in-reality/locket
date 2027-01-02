@@ -2768,6 +2768,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "bytes",
+ "derive_more",
  "futures",
  "http",
  "http-body",

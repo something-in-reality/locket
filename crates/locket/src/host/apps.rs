@@ -16,7 +16,7 @@ use super::{machine::Native, system, web::Internet};
 pub(crate) struct Apps<L: 'static> {
     pub(crate) host: HostName,
     pub(crate) key: SecretKey,
-    pub(crate) runtime: Runtime<L, Internet>,
+    pub(crate) runtime: Arc<Runtime<L, Internet>>,
     pub(crate) running: Vec<AbortOnDropHandle<()>>,
     /// The same apps, for web requests.
     pub(crate) served: watch::Sender<Served<L>>,
