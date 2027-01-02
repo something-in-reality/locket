@@ -127,24 +127,22 @@ let
       machines ? [ ],
       directory ? "configuration",
     }:
+    let
+      args.inputs = {
+        self.outPath = "${self}/nix/tests/${directory}";
+        locket = self;
+      };
+      outputs = self.lib.mkFlake args {
+        log = {
+          hosts = [ "server" ];
+          storage = "file:///var/lib/locket/log";
+        };
+        hosts = lib.mapAttrs (_: modules: { inherit platform modules; }) hosts;
+        providers.google-cloud.resources.machines = lib.genAttrs machines (_: { });
+      };
+    in
     (builtins.tryEval (
-      lib.isAttrs
-        (self.lib.mkFlake
-          {
-            inputs = {
-              self.outPath = "${self}/nix/tests/${directory}";
-              locket = self;
-            };
-          }
-          {
-            log = {
-              hosts = [ "server" ];
-              storage = "file:///var/lib/locket/log";
-            };
-            hosts = lib.mapAttrs (_: modules: { inherit platform modules; }) hosts;
-            providers.google-cloud.resources.machines = lib.genAttrs machines (_: { });
-          }
-        ).legacyPackages.${platform}.providers
+      lib.deepSeq outputs.locket.providers (lib.isAttrs outputs.legacyPackages.${platform}.providers)
     )).success;
   # The ways in which an owner enables `sshd`.
   sshd = [

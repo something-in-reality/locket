@@ -32,40 +32,26 @@ let
     config
     ;
 
-  # The path `<directory>/<name>.nix` or `<directory>/<name>/default.nix`, or `otherwise` if there is none.
-  found =
-    otherwise: directory: name:
-    lib.findFirst lib.pathExists otherwise [
-      "${root}/${directory}/${name}.nix"
-      "${root}/${directory}/${name}/default.nix"
-    ];
-  # The path that the host `host` imports.
+  # The path `<directory>/<name>.nix` or `<directory>/<name>/default.nix`.
   imported =
-    host: directory: name:
-    found
-      (throw "host `${host}`: there is no `${directory}/${name}`: add `${directory}/${name}.nix`, or run `git add` if it exists")
-      directory
-      name;
+    directory: name:
+    lib.findFirst lib.pathExists
+      (throw "there is no `${directory}/${name}`: add `${directory}/${name}.nix`, or run `git add` if it exists")
+      [
+        "${root}/${directory}/${name}.nix"
+        "${root}/${directory}/${name}/default.nix"
+      ];
 
   entriesIn =
     directory:
     lib.optionalAttrs (lib.pathExists "${root}/${directory}") (builtins.readDir "${root}/${directory}");
 
   # What `accounts/` declares, by the name of the provider.
-  accounts = lib.concatMapAttrs (
-    entry: _:
-    let
-      name = lib.removeSuffix ".nix" entry;
-      file = found null "accounts" name;
-    in
-    if file != null then
-      { ${name}.resources = import file; }
-    else
-      # r[provider.token]
-      lib.throwIf (lib.pathExists "${root}/accounts/${name}/token.secret")
-        "there is `accounts/${name}/token.secret`, and no `accounts/${name}/default.nix`: add it, run `git add` if it exists, or remove the token"
-        { }
-  ) (entriesIn "accounts");
+  accounts = lib.mapAttrs' (entry: _: rec {
+    name = lib.removeSuffix ".nix" entry;
+    # r[provider.token]
+    value.resources = import (imported "accounts" name);
+  }) (entriesIn "accounts");
   machinesOfCloud = config.providers.google-cloud.resources.machines or { };
 
   # The files `<directory>/<name>.secret`, by name, each a store path of its own.
@@ -122,8 +108,8 @@ let
           };
         }
       ]
-      ++ map (imported name "modules") host.modules
-      ++ map (imported name "users") host.users
+      ++ map (imported "modules") host.modules
+      ++ map (imported "users") host.users
       ++ [
         (
           let
