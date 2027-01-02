@@ -262,23 +262,21 @@ pub(crate) fn linker<L: Log + 'static>(
     blob::add_to_linker(&mut linker)?;
     for (name, argument) in arguments {
         let mut instance = linker.instance(name)?;
-        match argument {
+        let (verb, prefix, ty) = match argument {
             Argument::Setting(text) => {
                 let text = text.clone();
                 instance.func_wrap("get", move |_, ()| Ok((text.clone(),)))?;
+                continue;
             }
             Argument::Account { .. } => {
-                let (account, shape) =
-                    (Request::key(format_args!("{app}/{name}")), &Shape::core()[Request::TYPE]);
-                publish(&mut instance, "send", &account, shape)?;
-                publish(&mut instance, "withdraw", &account, shape)?;
+                ("send", Request::key(format_args!("{app}/{name}")), Request::TYPE)
             }
             Argument::Root(host) => {
-                let (prefix, shape) =
-                    (Command::key(format_args!("{app}/{host}")), &Shape::core()[Command::TYPE]);
-                publish(&mut instance, "run", &prefix, shape)?;
-                publish(&mut instance, "withdraw", &prefix, shape)?;
+                ("run", Command::key(format_args!("{app}/{host}")), Command::TYPE)
             }
+        };
+        for function in [verb, "withdraw"] {
+            publish(&mut instance, function, &prefix, &Shape::core()[ty])?;
         }
     }
     for (ty, EventType { interface, shape, .. }) in &world.imports {
