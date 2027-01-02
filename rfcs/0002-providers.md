@@ -14,8 +14,11 @@ A locket needs a machine that is always online, a storage, and DNS records. Its 
 
 ## Guide-level explanation
 
+What is declared at a vendor is an attribute set in `accounts/<vendor>/default.nix`, or in `accounts/<vendor>.nix`:
+
 ```nix
-google-cloud = {
+# accounts/google-cloud/default.nix
+{
   project = "example";
   zone = "australia-southeast1-b";
   image = "projects/example/global/images/locket-0-7-0";
@@ -24,9 +27,14 @@ google-cloud = {
     disk = 20;
     snapshots = 7;
   };
-};
-cloudflare.zones."example.org".settings.min_tls_version = "1.2";
-github.repositories."alice/notes".description = "Notes";
+}
+```
+
+```nix
+# accounts/cloudflare/default.nix
+{ zones."example.org".settings.min_tls_version = "1.2"; }
+# accounts/github/default.nix
+{ repositories."alice/notes".description = "Notes"; }
 ```
 
 ```text
@@ -54,15 +62,15 @@ The names and values of settings are those of the API of the vendor. One that is
 error: the provider `google-cloud`: machines.server.snapshot: unknown field `snapshot`, expected one of `name`, `type`, `disk`, `snapshots`, `allowed`
 ```
 
-The token of a provider is in `<provider>.secret` beside `flake.nix`, which `locket secret seal` writes. They have these rights:
+The token of a vendor is `accounts/<vendor>/token.secret`, which `locket secret seal` writes. The tokens have these rights:
 
-- `cloudflare.secret` can read zones and edit their DNS, and edit what else is declared: settings, bot management, and each phase of rules. It can read each phase that a zone has.
-- `github.secret` can administer the organizations and repositories, and delete a repository if `--delete` names one.
-- `google-cloud.secret` is the key of a service account with the role Owner of the project, in which the APIs of Compute Engine and IAM are enabled.
+- That of Cloudflare can read zones and edit their DNS, and edit what else is declared: settings, bot management, and each phase of rules. It can read each phase that a zone has.
+- That of GitHub can administer the organizations and repositories, and delete a repository if `--delete` names one.
+- That of Google Cloud is the key of a service account with the role Owner of the project, in which the APIs of Compute Engine and IAM are enabled.
 
-> `r[provider.token]` A token of a provider for which nothing is declared MUST be an error.
+> `r[provider.token]` A token of a vendor for which nothing is declared MUST be an error, and so MUST a vendor for which Locket has no provider.
 
-Without `google-cloud`, a host is any installed NixOS that has received its credential, and `log.storage` is any URL. Without a provider that makes records, `locket deploy` and `locket diff` print the records with the addresses that are known, and the user enters them where the domain is managed.
+Without `accounts/google-cloud`, a host is any installed NixOS that has received its credential, and `log.storage` is any URL. Without a provider that makes records, `locket deploy` and `locket diff` print the records with the addresses that are known, and the user enters them where the domain is managed.
 
 ### Sources without GitHub
 
@@ -138,16 +146,13 @@ A list is not complete if Google Cloud names an unreachable place or warns of mi
 
 ### Another vendor
 
-A provider is configured by an entry in `providers`, which the options of the three vendors also set:
+`flake.nix` names the origins of another vendor, which Locket knows for its three:
 
 ```nix
-providers.example = {
-  accounts.api = "https://api.example.com";
-  resources.domains."example.org" = { };
-};
+providers.example.accounts.api = "https://api.example.com";
 ```
 
-Its component is `packages.<platform>.default` of the flake input with its name. `makes` says when it runs: `machines`, `records`, or `others`, which is the default. Nothing in Locket knows the name of a vendor.
+`accounts/example/default.nix` is its `resources`. Its component is `packages.<platform>.default` of the flake input with its name. `makes` says when it runs: `machines`, `records`, or `others`, which is the default.
 
 ### Execution
 
@@ -237,7 +242,7 @@ When the last repository of a user is no longer declared, the repositories of th
 
 ### Google Cloud
 
-The provider makes the bucket of `log.storage`, and for each of `machines` an address, a firewall rule, a machine, and a schedule of snapshots if `snapshots` is not 0. If there is a machine, it also makes the service account `locket` and the access of this account to the bucket, which remain without a machine. The access is added to the policy of the bucket, whose other members remain. The machines use the bucket without a key, and their access is limited to Cloud Storage. By default, the firewall rule permits every port, since the firewall of the host decides, as on every other machine. A rule in `allowed` that contains UDP port 3341 lets the first connection reach the host directly (RFC 0003), and without it a relay is used. A rule for all machines, such as those that a new project has, is not declared, so `locket diff` names it. `allowed = [ ]` declares that there is no rule with the name of the machine, so one that exists is deleted. The same is true of `snapshots = 0` and the schedule.
+The provider makes the bucket of `log.storage`, those in `buckets` with the fields of the API, and for each of `machines` an address, a firewall rule, a machine, and a schedule of snapshots if `snapshots` is not 0. If there is a machine, it also makes the service account `locket` and the access of this account to the bucket, which remain without a machine. The access is added to the policy of the bucket, whose other members remain. The machines use the bucket without a key, and their access is limited to Cloud Storage. By default, the firewall rule permits every port, since the firewall of the host decides, as on every other machine. A rule in `allowed` that contains UDP port 3341 lets the first connection reach the host directly (RFC 0003), and without it a relay is used. A rule for all machines, such as those that a new project has, is not declared, so `locket diff` names it. `allowed = [ ]` declares that there is no rule with the name of the machine, so one that exists is deleted. The same is true of `snapshots = 0` and the schedule.
 
 The resources of a machine have its `name`, which is by default that of the host. A machine that has been made with another name is declared with it. Another disk that is attached to a machine is not declared, so it remains as it is.
 
@@ -281,7 +286,7 @@ Port 53 of the first address, the DNS of the machine, remains open. The credenti
 
 The records of the addresses of apps and services are `proxied`. A name that a module states as a record is not, since the proxy passes on only HTTP. A visitor connects to Cloudflare, which connects to the public host, checks its certificate, and passes the request on. The host does the same with and without the edge ([RFC 0003](0003-addresses.md)): it obtains its certificates with the challenge `http-01`, which passes through the proxy, and an app receives nothing that identifies a visitor.
 
-The defaults of a zone are right, except these. [`example/`](../example/flake.nix) declares them: `ssl` in `settings`, and the others in one configuration rule and one cache rule. Locket sets none of them by itself.
+The defaults of a zone are right, except these. [`example/`](../example/accounts/cloudflare/default.nix) declares them: `ssl` in `settings`, and the others in one configuration rule and one cache rule. Locket sets none of them by itself.
 
 | Setting | Default | Recommended | Reason |
 |---|---|---|---|

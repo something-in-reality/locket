@@ -10,9 +10,9 @@ use crate::{key, nix};
 
 const LOCKET: [(&str, &str); 4] = [
     ("flake.nix", include_str!("new/flake.nix")),
-    ("modules/base.nix", include_str!("new/base.nix")),
+    ("modules/base/default.nix", include_str!("new/base.nix")),
     ("modules/laptop/default.nix", include_str!("new/host.nix")),
-    ("users/alice.nix", include_str!("../../../example/users/alice/default.nix")),
+    ("users/alice/default.nix", include_str!("../../../example/users/alice/default.nix")),
 ];
 
 const APP: [(&str, &str); 9] = [

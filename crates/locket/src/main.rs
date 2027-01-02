@@ -101,8 +101,9 @@ enum Secret {
     /// A terminal supplies one line, without its end, and any other standard input all of its bytes.
     ///
     /// `modules/mail/relay.secret` is `/run/secrets/mail/relay` on the hosts with the module `mail`,
-    /// `users/alice/github.secret` is `/run/secrets/alice/github` on the hosts of `alice`, and
-    /// `apps/alerts/resend.secret` is the token of the account `resend` of the app `alerts`.
+    /// `users/alice/github.secret` is `/run/secrets/alice/github` on the hosts of `alice`,
+    /// `apps/alerts/resend.secret` is the token of the account `resend` of the app `alerts`, and
+    /// `accounts/github/token.secret` is the token with which Locket makes what is declared at GitHub.
     Seal { path: String },
     /// Print the secret of the file PATH
     ///

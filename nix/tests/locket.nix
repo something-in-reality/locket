@@ -32,6 +32,7 @@ let
       cd $out/example
       sed -i 's|x86_64-linux|${platform}|; s|gs://example-log|file:///var/lib/locket/log|; s|"base"|"base" "test"|' flake.nix
       sed -i '/google-cloud = {/,/^      };/d; /cloudflare.zones/,/^      };/d; /github.repositories/d' flake.nix
+      rm -rf accounts
       mkdir modules/test
       cp ${./locket/test.nix} modules/test/default.nix
       cp ${./machine.nix} modules/test/machine.nix
@@ -63,8 +64,9 @@ let
       edit = ''
         sed -i '/apps.comments = {/,/};/d; /public = true;/d' flake.nix
         sed -i '/addresses."mail/d; /{ name = "mail.example.org"; }/d' modules/mail/default.nix
-        sed -i 's/^      log = {/      cloudflare.zones."example.org" = { };\n&/' flake.nix
-        printf token | locket secret seal cloudflare.secret
+        mkdir -p accounts/cloudflare
+        echo '{ zones."example.org" = { }; }' > accounts/cloudflare/default.nix
+        printf token | locket secret seal accounts/cloudflare/token.secret
         rm users/alice/github.secret
       '';
     };

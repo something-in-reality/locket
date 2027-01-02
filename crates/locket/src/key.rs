@@ -106,9 +106,10 @@ pub(crate) fn credential(host: HostName, of: &Configuration, locket: &SecretKey)
     let log_host = &of.log.hosts[0];
     let mut storage = None;
     if host == *log_host {
-        let file = Path::new("log.secret");
-        let key = file.exists().then(|| unseal(file, "log.secret", locket)).transpose()?;
-        let key = key.map(String::from_utf8).transpose().context("`log.secret` is not a text")?;
+        let name = "accounts/google-cloud/log.secret";
+        let key = fs::exists(name)?.then(|| unseal(name.as_ref(), name, locket)).transpose()?;
+        let key = key.map(String::from_utf8).transpose();
+        let key = key.with_context(|| format!("`{name}` is not a text"))?;
         storage = Some(Storage { url: of.log.storage.clone(), key });
     }
     let log_host = derive_key(locket, &log_host.to_string()).public();

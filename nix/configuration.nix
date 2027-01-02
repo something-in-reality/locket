@@ -22,42 +22,62 @@ let
 
   inherit
     (lib.evalModules {
-      specialArgs = { inherit root; };
       modules = [
         ./options.nix
         ./providers.nix
+        { providers = accounts; }
         module
       ];
     })
     config
     ;
 
-  # The path `<directory>/<name>.nix` or `<directory>/<name>`, which the host `host` imports.
+  # The path `<directory>/<name>.nix` or `<directory>/<name>/default.nix`, or `otherwise` if there is none.
+  found =
+    otherwise: directory: name:
+    lib.findFirst lib.pathExists otherwise [
+      "${root}/${directory}/${name}.nix"
+      "${root}/${directory}/${name}/default.nix"
+    ];
+  # The path that the host `host` imports.
   imported =
     host: directory: name:
-    lib.findFirst lib.pathExists
+    found
       (throw "host `${host}`: there is no `${directory}/${name}`: add `${directory}/${name}.nix`, or run `git add` if it exists")
-      [
-        "${root}/${directory}/${name}.nix"
-        "${root}/${directory}/${name}/default.nix"
-      ];
+      directory
+      name;
+
+  entriesIn =
+    directory:
+    lib.optionalAttrs (lib.pathExists "${root}/${directory}") (builtins.readDir "${root}/${directory}");
+
+  # What `accounts/` declares, by the name of the provider.
+  accounts = lib.concatMapAttrs (
+    entry: _:
+    let
+      name = lib.removeSuffix ".nix" entry;
+      file = found null "accounts" name;
+    in
+    if file != null then
+      { ${name}.resources = import file; }
+    else
+      # r[provider.token]
+      lib.throwIf (lib.pathExists "${root}/accounts/${name}/token.secret")
+        "there is `accounts/${name}/token.secret`, and no `accounts/${name}/default.nix`: add it, run `git add` if it exists, or remove the token"
+        { }
+  ) (entriesIn "accounts");
+  machinesOfCloud = config.providers.google-cloud.resources.machines or { };
 
   # The files `<directory>/<name>.secret`, by name, each a store path of its own.
   secretsIn =
     directory:
-    lib.mapAttrs'
-      (file: _: {
-        name = lib.removeSuffix ".secret" file;
-        value = "${builtins.path {
-          name = file;
-          path = "${root}/${directory}/${file}";
-        }}";
-      })
-      (
-        lib.filterAttrs (file: _: lib.hasSuffix ".secret" file) (
-          lib.optionalAttrs (lib.pathExists "${root}/${directory}") (builtins.readDir "${root}/${directory}")
-        )
-      );
+    lib.mapAttrs' (file: _: {
+      name = lib.removeSuffix ".secret" file;
+      value = "${builtins.path {
+        name = file;
+        path = "${root}/${directory}/${file}";
+      }}";
+    }) (lib.filterAttrs (file: _: lib.hasSuffix ".secret" file) (entriesIn directory));
 
   # The secrets with the files `<directory>/<name>/*.secret`, as `services.locket.secrets` has them.
   sealedIn =
@@ -108,7 +128,6 @@ let
         (
           let
             packages = self.packages.${host.platform};
-            isCloud = (config.google-cloud.machines or { }) ? ${name};
           in
           if isDarwin host then
             import ./darwin.nix { inherit packages; }
@@ -117,7 +136,7 @@ let
               package = packages.default;
               inherit (host) public;
               # r[address.published]
-              port = if isCloud then 3341 else null;
+              port = if machinesOfCloud ? ${name} then 3341 else null;
             }
         )
       ]
@@ -135,7 +154,7 @@ let
               }).config.system.build.definitions;
         })
       ]
-      ++ lib.optional ((config.google-cloud.machines or { }) ? ${name}) ./google-cloud.nix
+      ++ lib.optional (machinesOfCloud ? ${name}) ./google-cloud.nix
       ++ lib.optional (!isDarwin host) ./state.nix
       ++ lib.optional (lib.elem name config.log.mirrors) (
         import ./mirror.nix { isDarwin = isDarwin host; }
@@ -158,7 +177,7 @@ let
     lib.mapAttrsToList (
       name: system: lib.mapAttrs (_: _: "`guests` of `${name}`") system.config.services.locket.guests
     ) systems
-    ++ [ (lib.mapAttrs (_: _: "`google-cloud.machines`") (config.google-cloud.machines or { })) ]
+    ++ [ (lib.mapAttrs (_: _: "`machines` of `accounts/google-cloud`") machinesOfCloud) ]
   );
   # r[guest.one]
   checked = lib.mapAttrs (

@@ -1,35 +1,16 @@
-# The options of the vendors whose providers are a part of Locket. The type `Declared` of the component is the schema of an
-# option.
-{
-  config,
-  lib,
-  root,
-  ...
-}:
+# The option `providers`. The accounts that are declared in `accounts/` set the `resources`, and Locket has the rest for three
+# vendors. The type `Declared` of a component is the schema of its resources.
+{ config, lib, ... }:
 let
+  inherit (lib) mkOption types;
+
   vendors = {
     cloudflare = {
-      description = "`zones`, by domain, each with `settings`, `bots`, `records`, and `rules` by phase, with the names and values of the API of Cloudflare. `cloudflare.secret` is a token that can edit the zones.";
-      example.zones."example.org".settings.min_tls_version = "1.2";
       accounts.api = "https://api.cloudflare.com";
       makes = "records";
     };
-    github = {
-      description = "`organizations`, each with `settings` and the roles of all `members`, and the settings of `repositories`, by owner and name, with the names and values of the API of GitHub. `github.secret` is a token of an owner.";
-      example.repositories."example/notes".description = "Notes";
-      accounts.api = "https://api.github.com";
-    };
+    github.accounts.api = "https://api.github.com";
     google-cloud = {
-      description = "A `project` with the `machines` of hosts, which are in `zone`, and with the bucket of `log.storage` and other `buckets`. A machine has the `name` of its host by default, a `type`, the size of its `disk` in GiB, the number of days for which daily `snapshots` are kept, and what is `allowed` by its firewall rule, by default everything. UDP port 3341 is that of the locket. `image` is `packages.<platform>.image` of Locket in the project, and a new machine starts from it. Its host imports `nixosModules.disk`, or declares its file systems if it has another disk. `google-cloud.secret` is the key of a service account with the role Owner.";
-      example = {
-        project = "example";
-        zone = "us-central1-a";
-        image = "projects/example/global/images/locket";
-        machines.server = {
-          type = "c4a-standard-1";
-          disk = 20;
-        };
-      };
       accounts = lib.genAttrs [ "compute" "iam" "storage" ] (name: "https://${name}.googleapis.com");
       makes = "machines";
       resources = {
@@ -38,28 +19,40 @@ let
       };
     };
   };
-  # r[provider.token]
-  refuseToken =
-    name:
-    lib.throwIf (lib.pathExists "${root}/${name}.secret")
-      "there is `${name}.secret`, and `${name}` declares nothing: declare it, or remove the file"
-      false;
 in
 {
-  options = lib.mapAttrs (
-    _: vendor:
-    lib.mkOption {
-      inherit (vendor) description example;
-      type = lib.types.json;
-      default = { };
-    }
-  ) vendors;
-  config.providers = lib.mapAttrs (
-    name: vendor:
-    lib.mkIf (config.${name} != { } || refuseToken name) {
-      inherit (vendor) accounts;
-      makes = vendor.makes or "others";
-      resources = config.${name} // vendor.resources or { };
-    }
-  ) vendors;
+  options.providers = mkOption {
+    description = "What makes resources at vendors, by name. The component of a provider is that of the flake input with its name, and `accounts/<name>/token.secret` is its token.";
+    default = { };
+    type = types.attrsOf (
+      types.submodule (
+        { name, ... }:
+        {
+          options = {
+            accounts = mkOption {
+              description = "The origins that receive the token, by the names of the component's accounts.";
+              type = types.attrsOf types.str;
+              default =
+                vendors.${name}.accounts
+                  or (throw "`accounts/${name}`: Locket has no provider `${name}`: correct the name, or set `providers.${name}.accounts`");
+            };
+            makes = mkOption {
+              description = "`machines` are made before the log is opened, `records` before the hosts have the configuration, and `others` after them.";
+              type = types.enum [
+                "machines"
+                "records"
+                "others"
+              ];
+              default = vendors.${name}.makes or "others";
+            };
+            resources = mkOption {
+              description = "What the provider is given as the declared state: the attribute set in `accounts/<name>.nix` or `accounts/<name>/default.nix`.";
+              type = types.json;
+            };
+          };
+          config.resources = lib.mkIf (vendors ? ${name}.resources) vendors.${name}.resources;
+        }
+      )
+    );
+  };
 }

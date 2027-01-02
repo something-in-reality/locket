@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 locket_provider::component!(crate::provide, api);
 
-/// The declared organizations and repositories, as `github` in the configuration has them.
+/// The declared organizations and repositories, as `accounts/github` has them.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Declared {
@@ -117,7 +117,7 @@ fn check_owner<'a>(
         ("api/user/repos?affiliation=owner&per_page=100".into(), "api/user/repos".into())
     } else {
         return Err(Stop::Failed(format!(
-            "`{owner}` is neither in `github.organizations` nor the user of the token"
+            "`{owner}` is neither in `organizations` nor the user of the token"
         )));
     };
     let mut present = Kind { name: "repository", present: BTreeMap::new() };

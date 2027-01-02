@@ -95,10 +95,10 @@ let
               path = system name;
               derivation = (system name).drvPath;
               secrets = { };
-              public = builtins.pathExists ./github.secret;
+              public = builtins.pathExists ./accounts/github/token.secret;
               addresses = { };
               records =
-                if builtins.pathExists ./github.secret then
+                if builtins.pathExists ./accounts/github/token.secret then
                   [ { name = "example.org"; type = "MX"; content = "mail.example.org"; } ]
                 else
                   [ ];
@@ -113,8 +113,8 @@ let
             };
             providers = builtins.mapAttrs (_: it: it // { derivation = (system "provider").drvPath; }) (
               builtins.intersectAttrs {
-                ''${if builtins.pathExists ./google-cloud.secret then "google-cloud" else null} = { };
-                ''${if builtins.pathExists ./github.secret then "github" else null} = { };
+                ''${if builtins.pathExists ./accounts/google-cloud/token.secret then "google-cloud" else null} = { };
+                ''${if builtins.pathExists ./accounts/github/token.secret then "github" else null} = { };
               } (builtins.fromJSON ${builtins.toJSON (builtins.toJSON providers)})
             );
           };
@@ -283,19 +283,19 @@ pkgs.testers.runNixOSTest {
 
     # r[provider.first]
     with subtest("a deployment that is refused makes no machine"):
-        alice("printf token | locket secret seal google-cloud.secret")
+        alice("mkdir -p accounts/google-cloud && printf token | locket secret seal accounts/google-cloud/token.secret")
         error = alice("locket deploy", check=False)
         assert "there are changes without a commit" in error and "asking" not in error, error
-        alice("git reset -q && rm google-cloud.secret")
+        alice("git reset -q && rm -r accounts")
 
     # r[provider.diff]
     with subtest("what a deployment changes is printed while the address of a public host is unknown"):
-        alice("printf token | locket secret seal github.secret")
+        alice("mkdir -p accounts/github && printf token | locket secret seal accounts/github/token.secret")
         lines = alice("locket diff", check=False).splitlines()
         assert "  example.org MX mail.example.org" in lines, lines
         assert "! laptop       never saved" in lines, lines
         assert "the public host `laptop` has no IPv4 address yet" in lines[-1], lines
-        alice("git reset -q && rm github.secret")
+        alice("git reset -q && rm -r accounts")
 
     with subtest("names what is not saved"):
         diff = alice("locket diff")
