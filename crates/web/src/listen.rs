@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use locket_core::retry;
 use locket_net::RELAY;
 use rustls_acme::AcmeConfig;
 use socket2::{SockRef, TcpKeepalive};
@@ -32,17 +33,6 @@ pub(crate) const VISITORS: usize = 1024;
 const KEEPALIVE: TcpKeepalive =
     TcpKeepalive::new().with_time(Duration::from_secs(60)).with_interval(Duration::from_secs(10));
 
-/// Tries to listen at a port until it succeeds. Another program can have the port.
-async fn until<T, F: Future<Output = io::Result<T>>>(port: u16, attempt: impl Fn() -> F) -> T {
-    loop {
-        match attempt().await {
-            Ok(listener) => return listener,
-            Err(error) => tracing::error!("nothing is answered at port {port}: {error}"),
-        }
-        sleep(Duration::from_secs(5)).await;
-    }
-}
-
 impl Web {
     // r[address.public]
     /// Serves HTTP at the loopback address. A public host serves HTTP and HTTPS at all addresses,
@@ -55,17 +45,19 @@ impl Web {
         order: impl Fn(&str) -> AcmeConfig<io::Error>,
     ) {
         let bind = &bind;
-        let at = |address: IpAddr, port| {
-            let listener = until(port, move || bind((address, port)));
-            async move { self.accept(listener.await, port == 443).await }
+        // Another program can have a port.
+        let problem = |port| format!("nothing is answered at port {port}");
+        let at = async |address: IpAddr, port| {
+            let listener = retry(&problem(port), || bind((address, port))).await;
+            self.accept(listener, port == 443).await;
         };
         if !self.is_public {
             return at(Ipv4Addr::LOCALHOST.into(), 80).await;
         }
         let all = Ipv6Addr::UNSPECIFIED.into();
         let relay = async {
-            let _relay =
-                until(RELAY, || async { self.relay(bind((all, RELAY)).await?).await }).await;
+            let run = || async { self.relay(bind((all, RELAY)).await?).await };
+            let _relay = retry(&problem(RELAY), run).await;
             pending::<()>().await;
         };
         tokio::join!(at(all, 80), at(all, 443), relay, self.keep_certificates(order));

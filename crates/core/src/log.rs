@@ -1,5 +1,6 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
+    error::Error,
     fmt::Display,
     io,
     pin::pin,
@@ -214,6 +215,28 @@ pub async fn load_into<W: AsyncWrite + Unpin>(
             }
         };
         tracing::warn!("the blob {digest} is loaded again: {error}");
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Repeats `operation` each second until it succeeds.
+///
+/// The journal gets each cause of a failure once, after `problem`.
+pub async fn retry<T, F: Future<Output = io::Result<T>>>(
+    problem: &str,
+    operation: impl Fn() -> F,
+) -> T {
+    let mut causes = HashSet::new();
+    loop {
+        match operation().await {
+            Ok(value) => return value,
+            Err(error) => {
+                let cause = error.source().map_or_else(|| error.to_string(), ToString::to_string);
+                if causes.insert(cause.clone()) {
+                    tracing::warn!("{problem}: {cause}");
+                }
+            }
+        }
         sleep(Duration::from_secs(1)).await;
     }
 }

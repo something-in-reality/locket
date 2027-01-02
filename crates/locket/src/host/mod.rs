@@ -20,7 +20,7 @@ use std::{collections::BTreeMap, env, io, path::Path, sync::Arc, time::Duration}
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use http::Request;
-use locket_core::{Author, Connected, Credential, HostName, Log, Record, Storage, publish};
+use locket_core::{Author, Connected, Credential, HostName, Log, Record, Storage, publish, retry};
 use locket_log::{Store, storage};
 use locket_net::{Net, Protocol, Public, Stream};
 use locket_runtime::Runtime;
@@ -101,29 +101,18 @@ async fn mark_connected(credential: &Credential, net: &Net) -> Result<()> {
 
 /// Follows the log, which the log host opens first.
 async fn work(credential: &Credential, net: &Net) -> Result<()> {
-    let Some(storage) = &credential.storage else {
+    let Some(Storage { url, key }) = &credential.storage else {
         let log = net.log(credential.log_host);
         return follow(credential, log, net).await;
     };
-    let store = open(storage).await;
+    let open =
+        || async { Store::open(storage(url, key.as_deref())?).await.map_err(io::Error::other) };
+    let store = retry(&format!("the log at {url} can't be opened"), open).await;
     let host = Author::Host(credential.name.clone());
     tokio::select! {
         result = follow(credential, store.log(host), net) => result,
         () = publish_connected(&credential.name, &store, net.hosts()) => Ok(()),
         error = store.closed() => Err(anyhow!("the log is closed: {error}")),
-    }
-}
-
-/// Opens the log, and tries again while its storage is unavailable.
-async fn open(Storage { url, key }: &Storage) -> Store {
-    loop {
-        tracing::info!("opening the log at {url}");
-        let log: Result<_> = async { Ok(Store::open(storage(url, key.as_deref())?).await?) }.await;
-        match log {
-            Ok(store) => return store,
-            Err(error) => tracing::error!("the log can't be opened: {error}"),
-        }
-        sleep(Duration::from_secs(5)).await;
     }
 }
 
