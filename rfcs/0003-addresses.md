@@ -82,7 +82,7 @@ The log is in the same process, and these limits leave it files and memory:
 | streams of a connection between two hosts | 2,048 | More than the visitors, so the log, which uses the same connection, does not wait for them. |
 | TLS handshake | 30 s | |
 | head of a request | 30 s, 64 KiB | The time also ends a connection that waits for its next request. |
-| time until a silent visitor is asked whether it is there | 60 s | By TCP keepalive. A visitor that is gone has no connection after at most 15 min. |
+| time until a silent visitor is asked whether it is there | 60 s | By TCP keepalive, and then every 10 s. A visitor that is gone has no connection after 2.5 min, or after about 15 min if it has not received everything. |
 | bodies of requests to apps | 128 MiB together | A further request with a body waits. |
 
 A connection has no limit for its whole duration, and a WebSocket remains open while nothing is sent. It ends when its visitor or the host of its service is gone, and when the public host restarts its daemon.

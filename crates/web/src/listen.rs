@@ -21,8 +21,9 @@ use crate::{Web, connection::serve, proxy::Visitor};
 pub(crate) const VISITORS: usize = 1024;
 
 /// Finds the visitors that are gone: the system asks one that has sent nothing for 60 s whether it is
-/// there, and ends the connection if there is no answer.
-const KEEPALIVE: TcpKeepalive = TcpKeepalive::new().with_time(Duration::from_secs(60));
+/// there, again every 10 s, and ends the connection if it does not answer 8 (macOS) or 9 times.
+const KEEPALIVE: TcpKeepalive =
+    TcpKeepalive::new().with_time(Duration::from_secs(60)).with_interval(Duration::from_secs(10));
 
 /// Tries to listen at a port until it succeeds. Another program can have the port.
 async fn until<T, F: Future<Output = io::Result<T>>>(port: u16, attempt: impl Fn() -> F) -> T {
