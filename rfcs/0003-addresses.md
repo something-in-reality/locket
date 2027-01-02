@@ -35,7 +35,7 @@ visitor ── example.org ──> server ── the locket's network ──> wo
 - `example.org/charts` is the app `charts`, and every other path of `example.org` is the app `blog`.
 - An address below `localhost` is private. It is served on each host of the locket at the loopback address, to programs on that host only. `http://notes.localhost` works in the browser of `workstation`, wherever the app runs.
 - A module can give the service at a local port an address too: `services.locket.addresses."photos.example.org" = 2342;`. The service can use WebSockets.
-- A service that has its own certificate states the port at which it ends TLS: `services.locket.addresses."mail.example.org".tls = 8443;`. It receives the connections for this name as they are, so it does not need port 443, not even to order its certificate.
+- A service that has its own certificate states the port at which it ends TLS: `services.locket.addresses."mail.example.org".tls = 8443;`. It receives the connections for this name as they are, so it does not need port 443, not even to order its certificate. Before the bytes of a visitor, it receives their address by the PROXY protocol, which it has to accept at this port.
 - A module that provides a service of its own, such as mail, opens its other ports as in any NixOS module, and states its records.
 
 ```text
@@ -49,11 +49,17 @@ error: app `blog` and app `shop` have the address `example.org`: change one of t
 
 `Declared` (RFC 0001) contains the names of the public hosts, and for each address its hosts and what answers there: an app, or a service of a module at a port, which has its own certificate or not. iroh determines the IPv4 and the IPv6 address at which a host can be reached from outside ([QUIC address discovery](https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/)). A public host publishes them as `address/<host>`, and so does every host while there is no configuration, since the first deployment makes DNS records with them (RFC 0002). The records of an app and of a module have the addresses of all public hosts, so they follow a change of an address.
 
-> `r[address.public]` A host that is not public MUST NOT accept a connection from outside the locket.
+The daemon learns from its system whether its own host is public, as the firewall of the host does. The log has a configuration before the hosts have switched to it, so there is a time in between:
+
+- A host that becomes public publishes its addresses, and accepts a connection from outside once it has switched. Its daemon then starts again, and orders the certificates.
+- A host that is no longer public accepts connections from outside until it has switched, and answers them with the new configuration.
+- A host that can't switch remains what it was.
+
+> `r[address.public]` A host whose system is not public MUST NOT accept a connection from outside the locket.
 
 ### The proxy
 
-Each host accepts HTTP at the loopback address, at port 80. A public host accepts HTTP and HTTPS at all its addresses, and redirects requests from outside by HTTP to HTTPS. These are separate listeners: whether a host is public changes nothing for its own programs. If another program has a port, the host logs an error and tries again every 5 s, and it answers at the other ports in the meantime. Its daemon does not end, since the next deployment, which can correct this, needs it.
+Each host accepts HTTP at the loopback address, at port 80. A public host accepts HTTP and HTTPS at all its addresses, and redirects requests from outside by HTTP to HTTPS. Its own programs use the same port 80 by the loopback address. If another program has a port, the host logs an error and tries again every 5 s, and it answers at the other ports in the meantime. Its daemon does not end, since the next deployment, which can correct this, needs it.
 
 The ports 80 and 443 of a public host belong to the proxy alone, and a service has any other port.
 
@@ -76,10 +82,10 @@ The log is in the same process, and these limits leave it files and memory:
 | streams of a connection between two hosts | 2,048 | More than the visitors, so the log, which uses the same connection, does not wait for them. |
 | TLS handshake | 30 s | |
 | head of a request | 30 s, 64 KiB | The time also ends a connection that waits for its next request. |
-| time in which neither side sends | 5 min | Programs that use WebSockets usually send a ping every 20 to 60 s. |
+| time until a silent visitor is asked whether it is there | 60 s | By TCP keepalive, and then every 10 s. A visitor that is gone has no connection after 2.5 min, or after about 15 min if it has not received everything. |
 | bodies of requests to apps | 128 MiB together | A further request with a body waits. |
 
-A connection has no limit for its whole duration. It ends when its host is no longer public, or restarts its daemon.
+A connection has no limit for its whole duration, and a WebSocket remains open while nothing is sent. It ends when its visitor or the host of its service is gone, and when the public host restarts its daemon.
 
 A website that a person visits can make the browser send requests to an address below `localhost`. The browser states the origin of such a request in `Sec-Fetch-Site` or `Origin`, and the proxy rejects it with the status 403.
 
@@ -89,9 +95,9 @@ A website that a person visits can make the browser send requests to an address 
 >
 > `r[proxy.visitor]` A service MUST NOT receive an `X-Forwarded-For` or `X-Forwarded-Proto` that the visitor has sent.
 >
-> `r[proxy.upgrade]` A WebSocket between a visitor and a service MUST remain open while a side sends, and MUST end for both when a side ends it.
+> `r[proxy.upgrade]` A WebSocket between a visitor and a service MUST remain open until a side ends it or is gone, and MUST then end for both.
 >
-> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413. A host MUST NOT have more than 1,024 connections of visitors at a time. It MUST end one on which a TLS handshake or the head of a request takes more than 30 s, or nothing is sent for 5 min.
+> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413. A host MUST NOT have more than 1,024 connections of visitors at a time. It MUST end one on which a TLS handshake or the head of a request takes more than 30 s, or whose visitor is gone.
 >
 > `r[proxy.private]` A request from outside the locket MUST NOT reach an app whose address is below `localhost`.
 >
@@ -99,11 +105,13 @@ A website that a person visits can make the browser send requests to an address 
 
 ### Services with their own certificate
 
-A visitor names the domain in the first message of TLS, the `ClientHello`. If the address of the domain is that of a service with its own certificate, the proxy passes on this message and all following bytes unread, to this host or to another one, whatever protocol the visitor offers. So the service can answer the challenge `tls-alpn-01` by itself. Its address is a whole domain, which no other address can be below, and `locket deploy` rejects another one. The service does not learn the IP address of the visitor. At port 80, a request to the domain is redirected to HTTPS.
+A visitor names the domain in the first message of TLS, the `ClientHello`. If the address of the domain is that of a service with its own certificate, the proxy passes on this message and all following bytes unread, to this host or to another one, whatever protocol the visitor offers. So the service can answer the challenge `tls-alpn-01` by itself. Its address is a whole domain, which no other address can be below, and `locket deploy` rejects another one. At port 80, a request to the domain is redirected to HTTPS.
+
+The service sees a connection from 127.0.0.1, but it needs the address of the visitor, for example to block one that guesses passwords. So every connection begins with a header of the [PROXY protocol](https://www.haproxy.org/download/3.3/doc/proxy-protocol.txt), version 2, which servers such as nginx, HAProxy, Caddy, Stalwart, Postfix and Dovecot read. The host that the visitor reaches writes it, and passes it on to the host of the service. Whoever can send such a header can state any address, so the service must accept it at this port only, and only from 127.0.0.1. A service that cannot read it has a plain port, and the proxy ends TLS for it.
 
 The DNS record of such an address is not `proxied` (RFC 0002), since Cloudflare would end TLS.
 
-> `r[proxy.tls]` A connection to port 443 whose `ClientHello` has the domain of a service with its own certificate MUST reach this service with every byte that the visitor has sent. One with an unknown domain or none MUST be refused.
+> `r[proxy.tls]` A connection to port 443 whose `ClientHello` has the domain of a service with its own certificate MUST reach this service with every byte that the visitor has sent, after a PROXY header with the address of the visitor. A connection that does not begin with a `ClientHello`, such as one with a PROXY header of the visitor, MUST NOT reach it. One with an unknown domain or none MUST be refused.
 
 ### Certificates
 
@@ -134,18 +142,18 @@ Every other host publishes only its relay, so whoever knows its endpoint ID does
 ## Drawbacks
 
 - A site is not reachable while no public host is online.
-- After a restart, a host answers no request until it has read the log, and no challenge for the certificate of a module either, since only the log says that the host is public.
+- After a restart, a host answers no request until it has read the log, and no challenge for the certificate of a module either.
 - A name is reachable by IPv4 only if a public host has an IPv4 address.
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
 - A host that disappears without closing its connections, for example because it sleeps, seems connected for up to 90 s. A request to one of its apps waits for up to 10 s, and is then answered with the status 502.
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
 - Whoever knows the endpoint ID of a machine at a cloud can look up its address.
-- A new release of Locket ends every WebSocket, since its daemon restarts.
-- One visitor can occupy all 1,024 connections, for as long as it sends something. The host then answers nobody else, and its log continues.
+- A new release of Locket, and a change of `public`, restart the daemon of a host, which ends every WebSocket and login there.
+- One visitor can occupy all 1,024 connections for as long as it is there. The host then answers nobody else, and its log continues.
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.
 - A link on a website to an address below `localhost` does not work, since the browser marks it like any other request of the site.
 - An app can't accept a WebSocket, since it answers with a whole response.
-- A service with its own certificate does not know who visits.
+- A service that cannot read the PROXY protocol cannot end TLS itself, for example to check certificates of its visitors.
 
 ## Rationale and alternatives
 
@@ -160,6 +168,8 @@ Every other host publishes only its relay, so whoever knows its endpoint ID does
 **Why does the rule for origins not apply to public addresses?** It prevents that a website uses what a visitor may do and it may not. Every visitor of a public address may do the same, so the rule would only reject requests that are permitted, such as those of a form on another site. It has to apply where a visitor is recognized.
 
 **Why `tls = <port>`, and not `{ port = <port>; tls = true; }`?** A service has one port, which speaks HTTP or TLS. The proxy ends TLS for all others, so `tls = true` could be read as the opposite of what it does.
+
+**Why does a service with its own certificate always receive a PROXY header?** With an option, a service whose module does not set it would take every visitor for a program of its host, which many servers trust. A service that does not expect the header accepts no connection, which is noticed at once.
 
 **Why does the relay have no name?** A name needs a DNS record and a certificate, and with several public hosts it does not say which of them a host is connected to.
 

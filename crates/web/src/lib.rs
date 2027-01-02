@@ -20,7 +20,7 @@
 //!     let respond = async |app: AppName, _: Request<Bytes>| {
 //!         Some(Response::new(format!("I am {app}").into()))
 //!     };
-//!     let web = Web::new(net, credential, move |app, request| respond(app, request)).await;
+//!     let web = Web::new(net, credential, false, move |app, request| respond(app, request)).await;
 //!     Arc::new(web).serve(log).await;
 //! }
 //! ```
@@ -45,7 +45,10 @@ use http::{Request, Response};
 use iroh::{Watcher, unstable_net_report::NetReport};
 use locket_core::{Address, AppName, Credential, Log, Target, publish};
 use locket_net::{Net, Protocol, State, Stream};
-use tokio::sync::{Semaphore, watch};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+};
 
 use crate::tls::Certificate;
 
@@ -60,6 +63,8 @@ type Respond = Box<
 pub struct Web {
     credential: Credential,
     net: Net,
+    /// Whether the host accepts connections from outside the locket.
+    is_public: bool,
     state: watch::Receiver<State>,
     /// The certificates by their names.
     certificates: watch::Sender<BTreeMap<String, Certificate>>,
@@ -74,11 +79,14 @@ impl Web {
     /// Returns the web requests to the host with this credential, once `net` has the state of the
     /// hosts.
     ///
+    /// A host that `is_public` accepts connections from outside the locket.
+    ///
     /// `respond` answers with an app that the configuration declares for this host, or returns
     /// `None` if the app does not run.
     pub async fn new<F>(
         net: &Net,
         credential: Credential,
+        is_public: bool,
         respond: impl Fn(AppName, Request<Bytes>) -> F + Send + Sync + 'static,
     ) -> Self
     where
@@ -87,6 +95,7 @@ impl Web {
         Self {
             credential,
             net: net.clone(),
+            is_public,
             state: net.state().await,
             certificates: watch::Sender::default(),
             visitors: Arc::new(Semaphore::new(listen::VISITORS)),
@@ -96,41 +105,40 @@ impl Web {
     }
 
     /// Answers visitors as the configuration declares, and publishes the addresses of this host
-    /// while it is public. Does not return.
+    /// while others need them. Does not return.
     pub async fn serve(self: Arc<Self>, log: &impl Log) {
-        let listen = self.listen(listen::bind, tls::lets_encrypt);
+        let listen = self.listen(TcpListener::bind, tls::lets_encrypt);
         tokio::join!(listen, self.publish_address(log));
     }
 
     /// Serves a stream that another host opens with [`Protocol::Web`] or [`Protocol::Tls`].
     pub async fn serve_host(&self, protocol: Protocol, stream: Stream) {
-        if protocol != Protocol::Tls {
-            connection::serve(stream, |request| self.answer_host(request)).await;
-        } else if let Err(error) = self.serve_tls(stream, None).await {
-            tracing::debug!("a connection with TLS ended: {error}");
+        let served = if protocol == Protocol::Tls {
+            self.serve_tls(stream, None).await
+        } else {
+            connection::serve(stream, |request| self.answer_host(request)).await
+        };
+        if let Err(error) = served {
+            tracing::debug!("the connection of another host ended: {error}");
         }
     }
 
-    /// Returns whether the host accepts connections from outside the locket.
-    fn is_public(&self, state: &State) -> bool {
-        state.declared.public.contains(&self.credential.name)
-    }
-
-    /// Returns the names whose certificates the host needs: those of the public addresses, except for
-    /// services that have their own.
-    fn names(&self, state: &State) -> BTreeSet<String> {
-        let domains = state.declared.domains().filter(|_| self.is_public(state));
-        let domains = domains.filter(|(_, target)| !matches!(target, Target::Tls(_)));
+    /// Returns the names whose certificates a public host needs: those of the public addresses, except
+    /// for services that have their own.
+    fn names(state: &State) -> BTreeSet<String> {
+        let domains =
+            state.declared.domains().filter(|(_, target)| !matches!(target, Target::Tls(_)));
         domains.map(|(name, _)| name.to_ascii_lowercase()).collect()
     }
 
-    /// Publishes the addresses of this host as iroh determines them, while it is public or there is
-    /// no configuration.
+    /// Publishes the addresses of this host as iroh determines them, while the configuration declares
+    /// that it is public, or there is none. `locket deploy` makes the DNS records with them.
     async fn publish_address(&self, log: &impl Log) {
         let (mut state, mut reports) = (self.state.clone(), self.net.endpoint().net_report());
         let host = self.credential.name.to_string();
-        // Before the first configuration, `locket deploy` makes the DNS records with it.
-        let is_wanted = |state: &State| self.is_public(state) || state.number() == 0;
+        let is_wanted = |state: &State| {
+            state.number() == 0 || state.declared.public.contains(&self.credential.name)
+        };
         loop {
             // A report without either address says that there is no connection at present.
             let address = reports.get().filter(NetReport::has_udp).map(|report| Address {

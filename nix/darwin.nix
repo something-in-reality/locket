@@ -10,10 +10,15 @@
 # - `/run/locket/backup` and `/var/lib/locket/backup.key`: the repository of the backup, a socket that the daemon makes, and
 #   its password.
 # - `/var/lib/locket/saved/backup`: the time and the size of the last backup, in JSON.
+# - `$LOCKET_PUBLIC`, if it is set: the daemon accepts connections from outside the locket, for the addresses of all apps.
 # - `$LOCKET_SSHD`: `sshd` serves each connection to this address, and accepts the key in `/etc/ssh/locket/authorized_keys`, a
 #   file that the daemon writes, for every user. For a Unix socket, the `sshd` of macOS can't begin a session, as its audit
 #   needs the address of the peer.
-{ packages }:
+{
+  packages,
+  # Whether machines outside the locket can connect to the ports of HTTP, HTTPS and the relay.
+  public,
+}:
 {
   config,
   lib,
@@ -59,14 +64,17 @@ in
 
   config = {
     launchd.daemons.locket = {
+      # Each of 1,024 visitors has up to two open files. `SoftResourceLimits` would also limit the whole system.
       script = ''
         exec >> /var/log/locket.log 2>&1
         /usr/bin/install -d -m 0700 /run/locket /var/lib/locket
         ${secrets config.system.profile}
+        ulimit -Sn 8192
         exec ${daemon}
       '';
       environment.CREDENTIALS_DIRECTORY = credential;
       environment.LOCKET_SSHD = "${sshd.SockNodeName}:${sshd.SockServiceName}";
+      environment.LOCKET_PUBLIC = lib.mkIf public "1";
       environment.PATH = "${config.nix.package}/bin:${pkgs.coreutils}/bin:/usr/bin:/bin";
       serviceConfig.KeepAlive = true;
     };

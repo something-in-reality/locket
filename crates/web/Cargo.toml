@@ -20,8 +20,10 @@ iroh = { workspace = true, features = ["unstable-net-report"] }
 iroh-relay.workspace = true
 locket-core.workspace = true
 locket-net.workspace = true
+proxy-header.workspace = true
 rustls.workspace = true
 rustls-acme.workspace = true
+socket2.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-util.workspace = true

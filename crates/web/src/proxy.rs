@@ -3,7 +3,7 @@
 use std::{
     fmt::Display,
     io,
-    net::{IpAddr, Ipv4Addr},
+    net::{Ipv4Addr, SocketAddr},
     time::Duration,
 };
 
@@ -32,14 +32,16 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// The sender of a request: a program of this host, or a visitor from outside.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Visitor {
-    pub(crate) address: IpAddr,
+    pub(crate) address: SocketAddr,
+    /// The address of this host to which the visitor is connected.
+    pub(crate) local: SocketAddr,
     /// Whether the visitor uses TLS.
     pub(crate) is_secure: bool,
 }
 
 impl Visitor {
     fn is_outside(self) -> bool {
-        !self.address.is_loopback()
+        !self.address.ip().is_loopback()
     }
 
     fn scheme(self) -> &'static str {
@@ -120,7 +122,8 @@ impl Web {
             return response.map_err(|_| StatusCode::BAD_REQUEST);
         }
         // r[proxy.visitor]
-        let address = visitor.address.to_string().try_into().expect("an address is a valid header");
+        let address =
+            visitor.address.ip().to_string().try_into().expect("an address is a valid header");
         let headers = request.headers_mut();
         headers.insert("x-forwarded-for", address);
         headers.insert("x-forwarded-proto", HeaderValue::from_static(visitor.scheme()));

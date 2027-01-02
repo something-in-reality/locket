@@ -23,7 +23,10 @@ in
   first-system =
     (self.inputs.nix-darwin.lib.darwinSystem {
       modules = [
-        (import ./darwin.nix { packages = self.packages.${platform}; })
+        (import ./darwin.nix {
+          packages = self.packages.${platform};
+          public = false;
+        })
         (
           { config, ... }:
           {

@@ -116,7 +116,10 @@ let
             packages = self.packages.${host.platform};
           in
           if isDarwin host then
-            import ./darwin.nix { inherit packages; }
+            import ./darwin.nix {
+              inherit packages;
+              inherit (host) public;
+            }
           else
             import ./host.nix {
               package = packages.default;

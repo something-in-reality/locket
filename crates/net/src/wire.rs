@@ -43,7 +43,7 @@ pub enum Protocol {
     Web,
     /// SFTP with the storage of the log, which a mirror reads.
     Mirror,
-    /// TLS between a visitor and a service.
+    /// A header of the PROXY protocol, and TLS between a visitor and a service.
     Tls,
 }
 
