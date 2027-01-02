@@ -90,7 +90,7 @@ impl Machines {
 
     async fn host(&self, key: &SecretKey) -> Net {
         let preset = Local(self.addresses.clone(), self.relays.clone());
-        let net = Net::host(key.clone(), self.locket.public(), preset).await.unwrap();
+        let net = Net::new(key.clone(), self.locket.public(), preset).await.unwrap();
         self.find(&net);
         net
     }
@@ -105,7 +105,9 @@ impl Machines {
 
     /// Returns a machine with the key of the locket.
     async fn holder(&self) -> Net {
-        Net::locket(self.locket.clone(), Local(self.addresses.clone(), None)).await.unwrap()
+        Net::new(self.locket.clone(), self.locket.public(), Local(self.addresses.clone(), None))
+            .await
+            .unwrap()
     }
 
     /// Serves the log on the log host.
@@ -453,7 +455,8 @@ async fn only_an_answer_shows_that_a_host_is_online() {
     thread::spawn(move || {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let _stream = runtime.block_on(async {
-            let laptop = Net::locket(locket, Local(addresses, None)).await.unwrap();
+            let laptop =
+                Net::new(locket.clone(), locket.public(), Local(addresses, None)).await.unwrap();
             let mut stream = laptop.stream(server, Protocol::Login).await.unwrap();
             stream.write_all(b"1").await.unwrap();
             connected.send(()).unwrap();

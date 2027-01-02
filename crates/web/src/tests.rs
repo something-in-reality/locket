@@ -143,7 +143,7 @@ impl Locket {
     async fn host(&self, name: &'static str) -> Host {
         let key = derive_key(&self.key, name);
         let preset = Local(self.addresses.clone(), self.relays.clone());
-        let net = Net::host(key.clone(), self.key.public(), preset).await.unwrap();
+        let net = Net::new(key.clone(), self.key.public(), preset).await.unwrap();
         let addresses = net.endpoint().bound_sockets().into_iter().map(TransportAddr::Ip);
         self.addresses.set_endpoint_info(EndpointAddr::from_parts(key.public(), addresses));
         let credential = Credential {
@@ -894,7 +894,7 @@ async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
 
     // The host has the relay as its home relay.
     let outside = Outside(url.clone(), Some(token), id);
-    let host = Net::host(key, locket.key.public(), outside).await.unwrap();
+    let host = Net::new(key, locket.key.public(), outside).await.unwrap();
     let echo = async |mut stream: Stream| {
         let received = stream.read_u8().await.unwrap();
         stream.write_u8(received).await.unwrap();
@@ -905,13 +905,16 @@ async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
 
     // The command knows only the address of the host.
     let limit = Duration::from_secs(10);
-    let command = Net::locket(locket.key.clone(), Outside(url.clone(), None, id)).await.unwrap();
+    let command = Net::new(locket.key.clone(), locket.key.public(), Outside(url.clone(), None, id))
+        .await
+        .unwrap();
     let mut stream = timeout(limit, command.stream(id, Protocol::Login)).await.unwrap().unwrap();
     stream.write_u8(7).await.unwrap();
     assert_eq!(stream.read_u8().await.unwrap(), 7);
 
     // Another locket has another token.
-    let stranger = Net::locket(SecretKey::generate(), Outside(url, None, id)).await.unwrap();
+    let other = SecretKey::generate();
+    let stranger = Net::new(other.clone(), other.public(), Outside(url, None, id)).await.unwrap();
     assert!(!matches!(timeout(limit, stranger.stream(id, Protocol::Login)).await, Ok(Ok(_))));
 }
 

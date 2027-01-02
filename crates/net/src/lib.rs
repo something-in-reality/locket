@@ -20,7 +20,7 @@
 //!     locket: PublicKey,
 //!     log: impl Fn(Author) -> F + Send + Sync + 'static,
 //! ) -> Result<(), Box<dyn std::error::Error>> {
-//!     let net = Net::host(key, locket, Public::default()).await?;
+//!     let net = Net::new(key, locket, Public::default()).await?;
 //!     let router = net.serve(Some(log), start_session);
 //!     net.online().await;
 //!     # std::future::pending::<()>().await;
@@ -36,7 +36,8 @@
 //! use locket_net::{Net, Public};
 //!
 //! async fn print(locket: SecretKey, log_host: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
-//!     let log = Net::locket(locket, Public::default()).await?.log(log_host);
+//!     let net = Net::new(locket.clone(), locket.public(), Public::default()).await?;
+//!     let log = net.log(log_host);
 //!     for event in log.read(&[Key::ALL], None).await.events {
 //!         println!("{} {}", event.position, event.key);
 //!     }
@@ -171,32 +172,34 @@ type Opened = HashMap<PublicKey, Arc<Mutex<Option<Connection>>>>;
 pub type Stream = Join<RecvStream, SendStream>;
 
 impl Net {
-    /// Connects a host of the locket `locket`. Its endpoint ID is the public half of `key`.
+    /// Connects a machine of the locket `locket`: a host with its `key`, or a machine that holds the key
+    /// of the locket itself.
+    ///
+    /// The endpoint ID of a host is the public half of `key`. Several machines can hold the key of the
+    /// locket, so each has a new one. Each connection begins with a proof that the machine holds `key`.
     ///
     /// `preset` configures the relays, and how the addresses of other hosts are found, such as [`Public`].
     ///
     /// # Errors
     ///
     /// Returns an error if the endpoint can't be bound.
-    pub async fn host(
+    pub async fn new(
         key: SecretKey,
         locket: PublicKey,
         preset: impl Preset,
     ) -> Result<Self, BindError> {
-        Self::bind(key.clone(), key, locket, preset).await
-    }
-
-    /// Connects a machine that holds the key of the locket.
-    ///
-    /// Several machines can hold the key: the endpoint ID is a new one, and each connection begins
-    /// with a proof that the machine holds `key`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the endpoint can't be bound.
-    pub async fn locket(key: SecretKey, preset: impl Preset) -> Result<Self, BindError> {
-        let locket = key.public();
-        Self::bind(SecretKey::generate(), key, locket, preset).await
+        let id = if key.public() == locket { SecretKey::generate() } else { key.clone() };
+        let streams = QuicTransportConfig::builder().max_concurrent_bidi_streams(STREAMS.into());
+        let endpoint = Endpoint::builder(preset).secret_key(id).transport_config(streams.build());
+        Ok(Self {
+            endpoint: endpoint.bind().await?,
+            key,
+            locket,
+            connections: Arc::default(),
+            opened: Arc::default(),
+            state: Arc::default(),
+            hosts: watch::Sender::default(),
+        })
     }
 
     /// Returns the log that `host` serves.
@@ -333,25 +336,6 @@ impl Net {
                 }
             }
         }
-    }
-
-    async fn bind(
-        id: SecretKey,
-        key: SecretKey,
-        locket: PublicKey,
-        preset: impl Preset,
-    ) -> Result<Self, BindError> {
-        let streams = QuicTransportConfig::builder().max_concurrent_bidi_streams(STREAMS.into());
-        let endpoint = Endpoint::builder(preset).secret_key(id).transport_config(streams.build());
-        Ok(Self {
-            endpoint: endpoint.bind().await?,
-            key,
-            locket,
-            connections: Arc::default(),
-            opened: Arc::default(),
-            state: Arc::default(),
-            hosts: watch::Sender::default(),
-        })
     }
 
     /// Returns the iroh endpoint.
