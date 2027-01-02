@@ -28,9 +28,6 @@ use crate::{
     providers::{self, Provider},
 };
 
-/// The contents of an archive that the log does not have.
-const ABSENT: [u8; 32] = [0; 32];
-
 type Hosts = BTreeMap<HostName, System>;
 
 /// The locket whose configuration is in this directory.
@@ -62,10 +59,8 @@ struct Linked {
     components: BTreeMap<Digest, PathBuf>,
     /// The DNS records of the modules.
     records: Vec<serde_json::Value>,
-    /// The hosts that build the systems of others.
-    builders: BTreeMap<HostName, HostName>,
-    /// The new systems, by the machine that builds them.
-    derivations: BTreeMap<Option<HostName>, Vec<PathBuf>>,
+    /// What builds the systems that are not deployed, and the machine on which it runs.
+    builds: BTreeMap<HostName, (Option<HostName>, PathBuf)>,
     /// The ids of the values `saved` that the deployed hosts publish.
     saves: Vec<String>,
 }
@@ -140,7 +135,7 @@ impl<L: Log> Locket<L> {
             let deployed = self.deployed().await?;
             let (mut hosts, linked) = self.check(&deployed).await?;
             let named = self.provide_records(&linked).map(Ok);
-            let built = self.build(&mut hosts, &deployed, &linked);
+            let built = self.build(&mut hosts, &linked);
             let (named, ()) = future::try_join(named, built).await?;
             anyhow::Ok((deployed, hosts, linked, named))
         };
@@ -148,17 +143,16 @@ impl<L: Log> Locket<L> {
         let (checked, others) = future::try_join(checked, future::join_all(others).map(Ok)).await?;
         let (deployed, hosts, linked, named) = checked;
         let provided: Result<Vec<_>> = others.into_iter().chain([named]).collect();
-        let Linked { declared, mut worlds, builders, saves, .. } = linked;
+        let Linked { declared, mut worlds, builds, saves, .. } = linked;
         for App { component, .. } in deployed.declared.apps.values() {
             if let Some(bytes) = load_into(&self.log, *component, || Ok(Vec::new())).await? {
                 worlds.extend(World::of(&bytes).map(|world| (*component, world)));
             }
         }
         let (old, mut boot) = (&deployed.configuration.hosts, BTreeMap::new());
-        for (name, System { path, .. }) in &hosts {
-            if old.get(name).is_some_and(|old| old.path != *path) {
-                boot.insert(name, self.nix.links(builders.get(name), path, &PARTS).await?);
-            }
+        for (name, (builder, _)) in builds.iter().filter(|(name, _)| old.contains_key(name)) {
+            let path = &hosts[name].path;
+            boot.insert(name, self.nix.links(builder.as_ref(), path, &PARTS).await?);
         }
         let mut changes = diff::lines(old, &hosts, |name, old, new| {
             diff::host(old, new, boot.get(name).map_or(&[], Vec::as_slice))
@@ -224,7 +218,7 @@ impl<L: Log> Locket<L> {
         let commit = nix::commit(&deployed.configuration.commit).await?;
         let (mut hosts, linked) = self.check(&deployed).await?;
         let mut lines = self.provide(Makes::Machines, None).await?;
-        self.build(&mut hosts, &deployed, &linked).await?;
+        self.build(&mut hosts, &linked).await?;
         self.store(&mut hosts, &deployed, &linked).await?;
         // The log has everything, and a host that switches can end its connection.
         self.nix.release();
@@ -331,8 +325,7 @@ impl<L: Log> Locket<L> {
                 System { secrets, ..system.clone() }
             } else {
                 let builder = self.builder(&name, old).await?;
-                linked.derivations.entry(builder.clone()).or_default().push(derivation);
-                linked.builders.extend(builder.map(|builder| (name.clone(), builder)));
+                linked.builds.insert(name.clone(), (builder, derivation));
                 let (cached, archives) = (Vec::new(), Vec::new());
                 System { id: key.public(), path, cached, archives, secrets }
             };
@@ -341,24 +334,22 @@ impl<L: Log> Locket<L> {
         Ok((systems, linked))
     }
 
-    /// Builds the new systems. A host that builds one can have a machine only now.
-    async fn build(&self, hosts: &mut Hosts, deployed: &Deployed, linked: &Linked) -> Result<()> {
-        for (builder, derivations) in &linked.derivations {
-            self.nix.build(builder.as_ref(), &derivations.iter().collect::<Vec<_>>()).await?;
+    /// Builds the new systems, whose archives are not stored yet. A host that builds one can have a
+    /// machine only now.
+    async fn build(&self, hosts: &mut Hosts, linked: &Linked) -> Result<()> {
+        let mut derivations = BTreeMap::<_, Vec<_>>::new();
+        for (builder, derivation) in linked.builds.values() {
+            derivations.entry(builder.as_ref()).or_default().push(derivation);
         }
-        let old = &deployed.configuration.hosts;
-        let archives = old.values().flat_map(|host| &host.archives);
-        let known: HashMap<_, _> = archives.map(|it| (&it.path, it.contents)).collect();
-        for (name, system) in hosts {
-            if old.get(name).is_some_and(|old| old.path == system.path) {
-                continue;
-            }
-            let builder = linked.builders.get(name);
-            let (archives, cached) = self.nix.closure(builder, &system.path).await?;
-            let contents = |path: &_| known.get(path).copied().unwrap_or(ABSENT.into());
-            let archive = |path| Archive { contents: contents(&path), path };
-            system.archives = archives.into_iter().map(archive).collect();
-            system.cached = cached;
+        for (builder, derivations) in derivations {
+            self.nix.build(builder, &derivations).await?;
+        }
+        for (name, (builder, _)) in &linked.builds {
+            let system = hosts.get_mut(name).context("each build is of a host")?;
+            let (archives, cached) = self.nix.closure(builder.as_ref(), &system.path).await?;
+            let archive = |path| Archive { path, contents: [0; 32].into() };
+            (system.archives, system.cached) =
+                (archives.into_iter().map(archive).collect(), cached);
         }
         Ok(())
     }
@@ -418,19 +409,18 @@ impl<L: Log> Locket<L> {
             bail!("app `{name}` has `apps/{name}/{it}.secret`: set `{it}` to its origin");
         }
         let arguments = app.settings.iter().map(|(setting, value)| {
-            let text = match value {
-                nix::Setting::Text(text) => text,
-                nix::Setting::Root { root } => {
-                    return Ok((setting.clone(), Argument::Root(root.clone())));
+            let argument = match (value, app.secrets.get(setting)) {
+                (nix::Setting::Root { root }, _) => Argument::Root(root.clone()),
+                (nix::Setting::Text(text), None) => Argument::Setting(text.clone()),
+                (nix::Setting::Text(origin), Some(file)) => {
+                    let file_name = format!("apps/{name}/{setting}.secret");
+                    let token = key::unseal(file, &file_name, &self.key)?;
+                    let encrypt = |host| Encrypted::new(&token, &self.host(host));
+                    let token = app.hosts.iter().map(|host| (host.clone(), encrypt(host)));
+                    Argument::Account { origin: origin.clone(), token: token.collect() }
                 }
             };
-            let Some(file) = app.secrets.get(setting) else {
-                return Ok((setting.clone(), Argument::Setting(text.clone())));
-            };
-            let token = key::unseal(file, &format!("apps/{name}/{setting}.secret"), &self.key)?;
-            let encrypt = |host| Encrypted::new(&token, &self.host(host));
-            let token = app.hosts.iter().map(|host| (host.clone(), encrypt(host))).collect();
-            Ok((setting.clone(), Argument::Account { origin: text.clone(), token }))
+            Ok((setting.clone(), argument))
         });
         arguments.collect()
     }
@@ -442,20 +432,20 @@ impl<L: Log> Locket<L> {
                 self.log.store(&fs::read(path)?[..]).await?;
             }
         }
-        let archives = hosts.iter_mut().flat_map(|(host, system)| {
-            system.archives.iter_mut().map(move |archive| (linked.builders.get(host), archive))
+        let old = deployed.configuration.hosts.values().flat_map(|host| &host.archives);
+        let mut contents: HashMap<_, _> = old.map(|it| (it.path.clone(), it.contents)).collect();
+        let new = linked.builds.iter().flat_map(|(host, (builder, _))| {
+            hosts[host].archives.iter().map(|it| (it.path.clone(), builder.as_ref()))
         });
-        let archives: Vec<_> = archives.filter(|(_, it)| it.contents == ABSENT.into()).collect();
-        let paths = archives.iter().map(|(builder, it)| (it.path.clone(), *builder));
+        let new: BTreeMap<_, _> = new.filter(|(path, _)| !contents.contains_key(path)).collect();
         let store = async |(path, builder): (PathBuf, _)| {
             let digest = self.log.store(self.nix.export(builder, &path).await?).await?;
             anyhow::Ok((path, digest))
         };
-        let stored =
-            stream::iter(paths.collect::<BTreeMap<_, _>>()).map(store).buffer_unordered(16);
-        let stored: HashMap<_, _> = stored.try_collect().await?;
-        for (_, archive) in archives {
-            archive.contents = stored[&archive.path];
+        let stored = stream::iter(new).map(store).buffer_unordered(16);
+        contents.extend(stored.try_collect::<Vec<_>>().await?);
+        for archive in hosts.values_mut().flat_map(|host| &mut host.archives) {
+            archive.contents = contents[&archive.path];
         }
         Ok(())
     }
