@@ -3,19 +3,7 @@
 use crate::Record;
 
 pub use wit::locket::events::{
-    address::Address,
-    answer::Answer,
-    command::Command,
-    connected::Connected,
-    failed::Failed,
-    failed_unit::FailedUnit,
-    handled::Handled,
-    machine::{Entry, Machine, Running},
-    output::Output,
-    request::Request,
-    saved::Saved,
-    step::{Step, StepKind},
-    switched::{Outcome, Switched},
+    machine::Entry, machine::Running, step::StepKind, switched::Outcome,
 };
 
 #[expect(
@@ -52,25 +40,27 @@ mod wit {
 }
 
 macro_rules! records {
-    ($($record:ident = $ty:literal,)*) => {
-        $(impl Record for $record {
+    ($($module:ident::$record:ident = $ty:literal,)*) => {$(
+        pub use wit::locket::events::$module::$record;
+
+        impl Record for $record {
             const TYPE: &'static str = $ty;
-        })*
-    };
+        }
+    )*};
 }
 
 records! {
-    Address = "address@1",
-    Answer = "answer@1",
-    Command = "command@1",
-    Connected = "connected@1",
-    Failed = "failed@1",
-    FailedUnit = "failed-unit@1",
-    Handled = "handled@1",
-    Machine = "machine@1",
-    Output = "output@1",
-    Request = "request@1",
-    Saved = "saved@1",
-    Step = "step@1",
-    Switched = "switched@1",
+    address::Address = "address@1",
+    answer::Answer = "answer@1",
+    command::Command = "command@1",
+    connected::Connected = "connected@1",
+    failed::Failed = "failed@1",
+    failed_unit::FailedUnit = "failed-unit@1",
+    handled::Handled = "handled@1",
+    machine::Machine = "machine@1",
+    output::Output = "output@1",
+    request::Request = "request@1",
+    saved::Saved = "saved@1",
+    step::Step = "step@1",
+    switched::Switched = "switched@1",
 }
