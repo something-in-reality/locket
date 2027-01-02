@@ -352,8 +352,10 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
         } else {
             ensure!(is_booted && has_booted(machine, &system).await, "not connected in {limit:?}");
         }
-        // This is last, as a switch that begins does not start a watch that is running.
-        if logged(is_switching(machine).await) == Some(false) {
+        // A switch can have ended since this has read the system. What is checked last is whether
+        // one runs, as a switch that begins does not start a watch that is running.
+        let is_same = is_target(machine, RUNNING, &system).await;
+        if is_same && logged(is_switching(machine).await) == Some(false) {
             return Ok(());
         }
     }

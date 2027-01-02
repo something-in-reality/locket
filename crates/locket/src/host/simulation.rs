@@ -1202,6 +1202,8 @@ fn simulate(seed: u64, life: impl AsyncFnOnce(StdRng) -> Vec<String>) -> Vec<Str
 fn a_host_ends_on_a_system_that_works() {
     // A switch into emergency mode is stopped, and then the daemon ends.
     lives(18_142_192_004_772_073_899, 1, false);
+    // A switch to a system without a network ends while the watch decides.
+    lives(217_045, 1, false);
     many_lives(300, false);
 }
 
