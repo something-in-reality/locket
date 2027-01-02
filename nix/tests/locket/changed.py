@@ -105,11 +105,14 @@ with subtest("no DNS record changes while the address of a public host is unknow
     assert "the public host `server` has no IPv4 address yet" in error.splitlines()[-1], error
     internet.fail("test -e /tmp/cloudflare")
 
-with subtest("a switch in place removes an app, and a session survives it"):
+with subtest("a switch in place removes an app, and a session survives it where the daemon does"):
     # The boot counts as good, so a deployment removes the limit of attempts from each entry of the booted system.
     server.wait_for_unit("boot-complete.target", timeout=long)
-    workstation.succeed("cd ~/locket/example && (locket run alice@server 'sleep 60; echo survived' > ~/session 2>&1 &)")
-    server.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
+    workstation.succeed("cd ~/locket/example && (locket run alice@workstation 'sleep 60; echo survived' > ~/session 2>&1 &)")
+    workstation.wait_until_succeeds("loginctl list-sessions | grep alice", timeout=long)
+    # r[address.public] The daemon of `server` starts again, as the host is not public any more.
+    ports = "ss -Hltn '( sport = 80 or sport = 443 or sport = 3340 )' | awk '{ print $4 }' | sort | xargs"
+    assert server.succeed(ports) == "*:3340 *:443 *:80\n"
     commit("changed")
     changes = locket("diff")
     assert re.search(r"^~ server .*(?<!restarts)$", changes, re.M) and "- comments" in changes, changes
@@ -129,6 +132,8 @@ with subtest("a switch in place removes an app, and a session survives it"):
     server.succeed("test $(find /run/secrets -type f | sort | xargs | tr ' ' ,) = /run/secrets/mail/admin,/run/secrets/mail/relay")
     workstation.succeed("test ! -e /run/secrets")
     workstation.wait_until_succeeds("grep survived ~/session", timeout=long)
+    server.wait_until_succeeds("curl -sS http://127.0.0.1", timeout=long)
+    assert server.succeed(ports) == "127.0.0.1:80\n"
     assert request() == "404"
     assert "handled@1/comments" not in locket("log")
     for name in hosts:

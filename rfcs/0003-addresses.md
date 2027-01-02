@@ -49,11 +49,17 @@ error: app `blog` and app `shop` have the address `example.org`: change one of t
 
 `Declared` (RFC 0001) contains the names of the public hosts, and for each address its hosts and what answers there: an app, or a service of a module at a port, which has its own certificate or not. iroh determines the IPv4 and the IPv6 address at which a host can be reached from outside ([QUIC address discovery](https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/)). A public host publishes them as `address/<host>`, and so does every host while there is no configuration, since the first deployment makes DNS records with them (RFC 0002). The records of an app and of a module have the addresses of all public hosts, so they follow a change of an address.
 
-> `r[address.public]` A host that is not public MUST NOT accept a connection from outside the locket.
+The daemon learns from its system whether its own host is public, as the firewall of the host does. The log has a configuration before the hosts have switched to it, so there is a time in between:
+
+- A host that becomes public publishes its addresses, and accepts a connection from outside once it has switched. Its daemon then starts again, and orders the certificates.
+- A host that is no longer public accepts connections from outside until it has switched, and answers them with the new configuration.
+- A host that can't switch remains what it was.
+
+> `r[address.public]` A host whose system is not public MUST NOT accept a connection from outside the locket.
 
 ### The proxy
 
-Each host accepts HTTP at the loopback address, at port 80. A public host accepts HTTP and HTTPS at all its addresses, and redirects requests from outside by HTTP to HTTPS. These are separate listeners: whether a host is public changes nothing for its own programs. If another program has a port, the host logs an error and tries again every 5 s, and it answers at the other ports in the meantime. Its daemon does not end, since the next deployment, which can correct this, needs it.
+Each host accepts HTTP at the loopback address, at port 80. A public host accepts HTTP and HTTPS at all its addresses, and redirects requests from outside by HTTP to HTTPS. Its own programs use the same port 80 by the loopback address. If another program has a port, the host logs an error and tries again every 5 s, and it answers at the other ports in the meantime. Its daemon does not end, since the next deployment, which can correct this, needs it.
 
 The ports 80 and 443 of a public host belong to the proxy alone, and a service has any other port.
 
@@ -79,7 +85,7 @@ The log is in the same process, and these limits leave it files and memory:
 | time until a silent visitor is asked whether it is there | 60 s | By TCP keepalive. A visitor that is gone has no connection after at most 15 min. |
 | bodies of requests to apps | 128 MiB together | A further request with a body waits. |
 
-A connection has no limit for its whole duration, and a WebSocket remains open while nothing is sent. It ends when its visitor or the host of its service is gone, and when the public host is no longer public, or restarts its daemon.
+A connection has no limit for its whole duration, and a WebSocket remains open while nothing is sent. It ends when its visitor or the host of its service is gone, and when the public host restarts its daemon.
 
 A website that a person visits can make the browser send requests to an address below `localhost`. The browser states the origin of such a request in `Sec-Fetch-Site` or `Origin`, and the proxy rejects it with the status 403.
 
@@ -134,13 +140,13 @@ Every other host publishes only its relay, so whoever knows its endpoint ID does
 ## Drawbacks
 
 - A site is not reachable while no public host is online.
-- After a restart, a host answers no request until it has read the log, and no challenge for the certificate of a module either, since only the log says that the host is public.
+- After a restart, a host answers no request until it has read the log, and no challenge for the certificate of a module either.
 - A name is reachable by IPv4 only if a public host has an IPv4 address.
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
 - A host that disappears without closing its connections, for example because it sleeps, seems connected for up to 90 s. A request to one of its apps waits for up to 10 s, and is then answered with the status 502.
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
 - Whoever knows the endpoint ID of a machine at a cloud can look up its address.
-- A new release of Locket ends every WebSocket, since its daemon restarts.
+- A new release of Locket, and a change of `public`, restart the daemon of a host, which ends every WebSocket and login there.
 - One visitor can occupy all 1,024 connections for as long as it is there. The host then answers nobody else, and its log continues.
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.
 - A link on a website to an address below `localhost` does not work, since the browser marks it like any other request of the site.

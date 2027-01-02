@@ -8,6 +8,7 @@
 #   fails if the host has to reboot. The unit of a switch starts it.
 # - `$LOCKET_SSHD`: `sshd -i` serves each connection to this Unix socket, and accepts the keys in
 #   `/run/locket/authorized_keys`, a file that the daemon writes, for every user.
+# - `$LOCKET_PUBLIC`, if it is set: the daemon accepts connections from outside the locket, for the addresses of all apps.
 # - `$LOCKET_PORT`, if it is set: the daemon receives connections at this UDP port, and publishes its public addresses.
 {
   package,
@@ -118,6 +119,7 @@ in
         path = [ config.nix.package ];
         environment = {
           LOCKET_SSHD = "/run/sshd.socket";
+          LOCKET_PUBLIC = lib.mkIf public "1";
           LOCKET_PORT = lib.mkIf (port != null) (toString port);
         };
         # One restart at the end of a switch, if this unit has changed.

@@ -193,6 +193,21 @@ let
         "mx.example.org".tls = 8443;
       };
     };
+    # r[address.public] The first system of a host is not public.
+    testPublic = {
+      expr = map (config: config.LOCKET_PUBLIC or null) [
+        hosts.nixosConfigurations.server.config.systemd.services.locket.environment
+        hosts.nixosConfigurations.workstation.config.systemd.services.locket.environment
+        (import ../image.nix { inherit self pkgs; }).config.systemd.services.locket.environment
+        laptop.launchd.daemons.locket.environment
+      ];
+      expected = [
+        "1"
+        null
+        null
+        null
+      ];
+    };
     # r[address.published] The image is that of every host, also of one at home.
     testPort = {
       expr =

@@ -63,7 +63,7 @@ impl Web {
     pub(crate) async fn keep_certificates(&self, order: impl Fn(&str) -> AcmeConfig<io::Error>) {
         let mut state = self.state.clone();
         loop {
-            let names = self.names(&state.borrow_and_update());
+            let names = Self::names(&state.borrow_and_update());
             self.certificates.send_modify(|certificates| {
                 certificates.retain(|name, _| names.contains(name));
                 for name in names {

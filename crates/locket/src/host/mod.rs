@@ -143,9 +143,10 @@ async fn follow<L: Log + Clone + 'static>(
     let apps = Apps { host, key, runtime, running: Vec::new(), served };
     let threads = Builder::new_multi_thread().enable_all().on_thread_start(give_way).build()?;
     let threads = &*Box::leak(Box::new(threads));
+    let is_public = env::var_os("LOCKET_PUBLIC").is_some();
     let (on_web, requests, durable) = (net.clone(), credential.clone(), log.clone());
     threads.spawn(async move {
-        let web = Arc::new(Web::new(&on_web, requests, respond).await);
+        let web = Arc::new(Web::new(&on_web, requests, is_public, respond).await);
         let _ = WEB.set((Handle::current(), Arc::clone(&web)));
         web.serve(&durable).await;
     });
