@@ -38,4 +38,4 @@ pub use app::{App, Runtime, begin};
 pub use effects::{Body, KEPT, Outside};
 pub use shape::Shape;
 pub use wasmtime::{Error, Result};
-pub use world::{LinkError, Parameter, World, link};
+pub use world::{EventType, Parameter, World, link};

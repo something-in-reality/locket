@@ -36,7 +36,7 @@ use wasmtime_wasi_http::{
 };
 
 use crate::{
-    Parameter, Shape, World, blob, effects,
+    EventType, Shape, World, blob, effects,
     operations::{NOW, Operations},
 };
 
@@ -245,7 +245,7 @@ fn nanoseconds(time: Timestamp) -> u64 {
     time.as_nanosecond().clamp(0, u64::MAX.into()).try_into().unwrap_or_default()
 }
 
-/// Returns a linker with the imports of `world`, and no other.
+/// Returns a linker with the imports that the arguments and the event types of an app make.
 pub(crate) fn linker<L: Log + 'static>(
     engine: &Engine,
     app: &AppName,
@@ -260,31 +260,28 @@ pub(crate) fn linker<L: Log + 'static>(
     wasmtime_wasi::p3::random::add_to_linker(&mut linker)?;
     p3::bindings::http::types::add_to_linker::<_, WasiHttp>(&mut linker, WasiHttpView::http)?;
     blob::add_to_linker(&mut linker)?;
-    for (name, parameter) in &world.parameters {
+    for (name, argument) in arguments {
         let mut instance = linker.instance(name)?;
-        match (parameter, arguments.get(name)) {
-            (Parameter::Setting, Some(Argument::Setting(text))) => {
+        match argument {
+            Argument::Setting(text) => {
                 let text = text.clone();
                 instance.func_wrap("get", move |_, ()| Ok((text.clone(),)))?;
             }
-            (Parameter::Account, Some(Argument::Account { .. })) => {
+            Argument::Account { .. } => {
                 let (account, shape) =
                     (Request::key(format_args!("{app}/{name}")), &Shape::core()[Request::TYPE]);
                 publish(&mut instance, "send", &account, shape)?;
                 publish(&mut instance, "withdraw", &account, shape)?;
             }
-            (Parameter::Root, Some(Argument::Root(host))) => {
+            Argument::Root(host) => {
                 let (prefix, shape) =
                     (Command::key(format_args!("{app}/{host}")), &Shape::core()[Command::TYPE]);
                 publish(&mut instance, "run", &prefix, shape)?;
                 publish(&mut instance, "withdraw", &prefix, shape)?;
             }
-            _ => bail!("the parameter `{name}` has no argument of its kind"),
         }
     }
-    for (ty, interface) in &world.imports {
-        let shape = world.publishes.get(ty).or_else(|| world.reads.get(ty));
-        let shape = shape.ok_or_else(|| format_err!("`{interface}` has no functions"))?;
+    for (ty, EventType { interface, shape, .. }) in &world.imports {
         let (ty, mut instance) = (Key::from(ty.as_str()), linker.instance(interface)?);
         publish(&mut instance, "publish", &ty, shape)?;
         read(&mut instance, "read", &ty, shape)?;

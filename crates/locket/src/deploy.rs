@@ -17,7 +17,7 @@ use locket_core::{
     Saved, SecretKey, Signed, Step, Switched, System, Target, derive_key, is_private, load_into,
 };
 use locket_net::{Net, Public};
-use locket_runtime::{LinkError, Shape, World, begin, link};
+use locket_runtime::{Shape, World, begin, link};
 use tokio::time::{Instant, timeout};
 
 use crate::{
@@ -73,7 +73,7 @@ struct Linked {
 impl Linked {
     /// Returns the app that decides the steps of the hosts.
     fn decider(&self) -> Option<(&AppName, &App)> {
-        let decides = |app: &App| self.worlds[&app.component].publishes.contains_key(Step::TYPE);
+        let decides = |app: &App| self.worlds[&app.component].publishes(Step::TYPE);
         self.declared.apps.iter().find(|(_, app)| decides(app))
     }
 }
@@ -407,9 +407,8 @@ impl<L: Log> Locket<L> {
             linked.insert(name.clone(), (world, arguments.clone()));
             next.declared.apps.insert(name, App { hosts: app.hosts, component, arguments });
         }
-        next.shapes = link(&linked, &deployed.shapes).map_err(|errors| {
-            anyhow!(errors.iter().map(LinkError::to_string).collect::<Vec<_>>().join("\nerror: "))
-        })?;
+        let shapes = link(&linked, &deployed.shapes);
+        next.shapes = shapes.map_err(|errors| anyhow!(errors.join("\nerror: ")))?;
         Ok(next)
     }
 
@@ -612,8 +611,8 @@ mod tests {
         };
         let publish = async |next: &Configuration, types: &[&str]| {
             let mut world = World::of(COMPONENT).unwrap();
-            let shape = &Shape::core()["switched@1"];
-            world.handles = types.iter().map(|ty| ((*ty).to_owned(), shape.clone())).collect();
+            let handled = World::of(&COMPONENTS[0]).unwrap().handles["machine@1"].clone();
+            world.handles = types.iter().map(|ty| ((*ty).to_owned(), handled.clone())).collect();
             let (declared, worlds) = (next.declared.decode().unwrap(), [(component, world)].into());
             locket.publish(next, &Linked { declared, worlds, ..Linked::default() }).await
         };

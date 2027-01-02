@@ -21,7 +21,7 @@ use wasmtime::{
 use wasmtime_wasi_http::p3::bindings::ServicePre;
 
 use crate::{
-    Outside, Shape, World,
+    EventType, Outside, Shape, World,
     call::{State, Transaction, Visit, linker},
     effects::{Account, commands, requests},
 };
@@ -157,8 +157,8 @@ impl<L: Log + 'static, O: Outside> Runtime<L, O> {
         let key = Signed::<Configuration>::key("");
         let mut rules = rules::App { key, configuration, handlers: Vec::new() };
         let mut handlers = Vec::new();
-        for (ty, shape) in &world.handles {
-            let interface = component.get_export_index(None, &world.exports[ty]);
+        for (ty, EventType { interface, shape, .. }) in &world.handles {
+            let interface = component.get_export_index(None, interface);
             let handle = interface.and_then(|it| component.get_export_index(Some(&it), "handle"));
             let handle = handle.with_context(|| format!("no function handles `{ty}`"))?;
             let id = format!("{name}/{ty}");

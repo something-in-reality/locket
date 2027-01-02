@@ -15,19 +15,24 @@ pub struct World {
     /// The parameters by their names.
     pub parameters: BTreeMap<String, Parameter>,
     /// The event types that the app handles, by their names, such as `switched@1`.
-    pub handles: BTreeMap<String, Shape>,
-    /// The event types that the app reads.
-    pub reads: BTreeMap<String, Shape>,
-    /// The event types that the app publishes.
-    pub publishes: BTreeMap<String, Shape>,
+    pub handles: BTreeMap<String, EventType>,
+    /// The event types that the app reads or publishes.
+    pub imports: BTreeMap<String, EventType>,
     /// Whether the app answers web requests.
     pub web: bool,
-    /// The interface of each event type that is imported, by its name in the component.
-    pub(crate) imports: BTreeMap<String, String>,
-    /// The interface of each event type that is handled.
-    pub(crate) exports: BTreeMap<String, String>,
     /// The imports that the runtime does not provide.
     unknown: Vec<String>,
+}
+
+/// An event type in a world.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventType {
+    /// The name of its interface in the component.
+    pub(crate) interface: String,
+    /// The shape of its values.
+    pub shape: Shape,
+    /// Whether the app publishes it.
+    pub publishes: bool,
 }
 
 /// The kind of a parameter.
@@ -42,6 +47,12 @@ pub enum Parameter {
 }
 
 impl World {
+    /// Returns whether the app publishes the event type `ty`.
+    #[must_use]
+    pub fn publishes(&self, ty: &str) -> bool {
+        self.imports.get(ty).is_some_and(|it| it.publishes)
+    }
+
     /// Reads the world of a component.
     ///
     /// The world contains the functions that the component uses, which can be fewer than its source
@@ -80,8 +91,8 @@ impl World {
                         |kind| if let Kind::Option(it) = kind { Some(Shape(*it)) } else { None },
                     );
                 let Some(shape) = shape else { bail!("`{name}` has no value that is an event") };
-                world.handles.insert(ty.to_owned(), shape);
-                world.exports.insert(ty.to_owned(), name);
+                let handled = EventType { interface: name, shape, publishes: false };
+                world.handles.insert(ty.to_owned(), handled);
             }
         }
         Ok(world)
@@ -122,14 +133,10 @@ impl World {
             self.unknown.push(name);
             return Ok(());
         };
-        if functions.contains_key("publish") {
-            self.publishes.insert(ty.clone(), shape.clone());
-        }
-        if functions.contains_key("read") || functions.contains_key("list") {
-            self.reads.insert(ty.clone(), shape);
-        }
-        if let Some(other) = self.imports.insert(ty.clone(), name.clone()) {
-            bail!("`{name}` and `{other}` are both the event type `{ty}`");
+        let publishes = functions.contains_key("publish");
+        let imported = EventType { interface: name.clone(), shape, publishes };
+        if let Some(EventType { interface, .. }) = self.imports.insert(ty.clone(), imported) {
+            bail!("`{name}` and `{interface}` are both the event type `{ty}`");
         }
         Ok(())
     }
@@ -155,11 +162,11 @@ fn type_name(resolve: &Resolve, id: InterfaceId) -> Option<String> {
 pub fn link(
     apps: &BTreeMap<AppName, (World, BTreeMap<String, Argument>)>,
     published: &BTreeMap<String, Shape>,
-) -> Result<BTreeMap<String, Shape>, Vec<LinkError>> {
+) -> Result<BTreeMap<String, Shape>, Vec<String>> {
     let mut errors = Vec::new();
     let mut new = BTreeMap::<String, Shape>::new();
     for (app, (world, arguments)) in apps {
-        let mut error = |text| errors.push(LinkError(format!("app `{app}` {text}")));
+        let mut error = |text| errors.push(format!("app `{app}` {text}"));
         for name in &world.unknown {
             error(format!("imports `{name}`, which Locket does not provide"));
         }
@@ -188,29 +195,28 @@ pub fn link(
                 error(format!("has no parameter `{name}`"));
             }
         }
-        for ty in world.publishes.keys().filter(|ty| of_core(ty)) {
+        for ty in world.imports.keys().filter(|ty| world.publishes(ty) && of_core(ty)) {
             // r[step.publisher]
-            let mut others = apps.iter().filter(|(_, (it, _))| it.publishes.contains_key(ty));
+            let mut others = apps.iter().filter(|(_, (it, _))| it.publishes(ty));
             if !OF_ONE_APP.contains(&ty.as_str()) {
                 error(format!("publishes `{ty}`, which only Locket publishes"));
             } else if let Some((other, _)) = others.find(|(other, _)| *other != app) {
                 error(format!("publishes `{ty}`, which app `{other}` publishes"));
             }
         }
-        for (verb, types) in [("handles", &world.handles), ("reads", &world.reads)] {
-            for ty in types.keys() {
-                let by_app = apps.values().any(|(world, _)| world.publishes.contains_key(ty));
+        for (verb, types) in [("handles", &world.handles), ("reads", &world.imports)] {
+            for (ty, EventType { shape, .. }) in types {
+                let by_app = apps.values().any(|(world, _)| world.publishes(ty));
                 if !(by_app || of_core(ty) || published.contains_key(ty)) {
                     error(format!("{verb} `{ty}`, which nothing publishes"));
                 }
-            }
-        }
-        for (ty, shape) in world.handles.iter().chain(&world.reads).chain(&world.publishes) {
-            let known = published.get(ty).or_else(|| Shape::core().get(ty)).or_else(|| new.get(ty));
-            if known.is_some_and(|known| known != shape) {
-                error(format!("declares another shape of `{ty}` than the locket has"));
-            } else if !published.contains_key(ty) {
-                new.insert(ty.clone(), shape.clone());
+                let core = Shape::core();
+                let known = published.get(ty).or_else(|| core.get(ty)).or_else(|| new.get(ty));
+                if known.is_some_and(|known| known != shape) {
+                    error(format!("declares another shape of `{ty}` than the locket has"));
+                } else if !published.contains_key(ty) {
+                    new.insert(ty.clone(), shape.clone());
+                }
             }
         }
     }
@@ -224,8 +230,3 @@ const OF_ONE_APP: [&str; 2] = [Step::TYPE, Switched::TYPE];
 fn of_core(ty: &str) -> bool {
     Shape::core().contains_key(ty) || ty == Shape::TYPE || ty == <Signed<Configuration>>::TYPE
 }
-
-/// An error returned when an app of a configuration can't be linked.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct LinkError(String);

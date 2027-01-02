@@ -23,7 +23,6 @@ locket-protocol.workspace = true
 postcard.workspace = true
 rand.workspace = true
 serde.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true

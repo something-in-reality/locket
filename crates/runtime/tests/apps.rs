@@ -47,7 +47,6 @@ fn an_import_without_a_source_is_an_error() -> Result<()> {
         (app("supply"), (world("supply")?, BTreeMap::new())),
     ]);
     let errors = link(&apps, &BTreeMap::new()).expect_err("the arguments are missing");
-    let errors = errors.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(
         errors,
         [
@@ -77,8 +76,8 @@ fn a_shape_is_published_once_and_never_changes() -> Result<()> {
     published.insert("comment@1".into(), locket_runtime::Shape::core()["failed@1"].clone());
     let errors = link(&apps, &published).expect_err("the shape differs");
     assert_eq!(
-        errors[0].to_string(),
-        "app `comments` declares another shape of `comment@1` than the locket has"
+        errors,
+        ["app `comments` declares another shape of `comment@1` than the locket has"]
     );
     Ok(())
 }
@@ -239,8 +238,7 @@ fn one_app_publishes_the_steps() {
     let world = World::of(component("locket_switch")).expect("a component");
     let link = |names: &[&str]| {
         let app = |name: &&str| (app(name), (world.clone(), BTreeMap::new()));
-        let errors = link(&names.iter().map(app).collect(), &BTreeMap::new()).err();
-        errors.iter().flatten().map(ToString::to_string).collect::<Vec<_>>()
+        link(&names.iter().map(app).collect(), &BTreeMap::new()).err().unwrap_or_default()
     };
     assert_eq!(link(&["switch"]), [""; 0]);
     let expected = [
