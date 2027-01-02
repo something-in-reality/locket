@@ -170,9 +170,11 @@ pkgs.testers.runNixOSTest {
     workstation.wait_for_file("/var/lib/counter/c", timeout=long)
     server.wait_for_file("/var/lib/counter/c", timeout=long)
 
-    with subtest("the same configuration has no changes"):
+    # Without an app that decides the steps, no host switches.
+    # r[deploy.outcome]
+    with subtest("the same configuration changes nothing, and the hosts have not switched to it"):
         diff = workstation.succeed("cd ~/user && XDG_CONFIG_HOME=$PWD locket diff", timeout=long)
-        assert diff == "no changes\n", diff
+        assert diff == "! server       has not switched yet\n! workstation  has not switched yet\n", diff
 
     with subtest("each host has a repository of its own"):
         back_up(server)

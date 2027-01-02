@@ -3021,6 +3021,7 @@ dependencies = [
 name = "locket"
 version = "0.14.0"
 dependencies = [
+ "anstream",
  "anyhow",
  "bip39",
  "blake3",

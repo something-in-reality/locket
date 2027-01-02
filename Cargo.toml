@@ -27,6 +27,7 @@ allow_attributes_without_reason = "warn"
 
 [workspace.dependencies]
 aes-siv = "0.8"
+anstream = { version = "1", default-features = false }
 anyhow = "1"
 async-stream = "0.3"
 async-trait = "0.1"

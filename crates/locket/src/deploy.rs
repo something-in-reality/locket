@@ -173,11 +173,16 @@ impl<L: Log> Locket<L> {
         let open = self.provide(&declared, &records, Makes::Records).await?;
         self.provide(&declared, &records, Makes::Others).await?;
         let mut provided = self.providers.iter().flat_map(|it| &it.lines);
-        if changes.is_empty() && open.is_none() && provided.all(|line| line.starts_with('!')) {
+        let events = self.log.read(&[Saved::key(""), Switched::key("")], None).await.events;
+        let behind = diff::behind(old.keys(), &events, deployed.configuration.number);
+        if changes.is_empty()
+            && open.is_none()
+            && behind.is_empty()
+            && provided.all(|line| line.starts_with('!'))
+        {
             println!("no changes");
         }
-        let saved = self.log.read(&[Saved::key("")], None).await.events;
-        for line in diff::unsaved(&saves, &saved, Timestamp::now()) {
+        for line in behind.into_iter().chain(diff::unsaved(&saves, &events, Timestamp::now())) {
             println!("{line}");
         }
         open.map_or(Ok(()), Err)
@@ -870,5 +875,33 @@ mod tests {
         assert!(!succeeded);
         let expected = "app `switch` has failed, so no host switches: a defect";
         assert_eq!(lines.into_inner().last().unwrap(), expected);
+    }
+
+    // r[deploy.outcome]
+    #[tokio::test]
+    async fn a_line_names_each_host_that_has_not_switched() {
+        let log = locket().await.log;
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        let red = "\x1b[1;31merror: permission denied\x1b[0m\nApps could not be updated".to_owned();
+        for (host, number, outcome) in [
+            ("laptop", 2, Outcome::Failed(red)),
+            ("mail", 2, Outcome::CameBack("no boot".into())),
+            ("server", 2, Outcome::Switched),
+            ("vm", 1, Outcome::Switched),
+            ("web", 2, Outcome::Pending),
+        ] {
+            batch.publish(host, Some(&Switched { number, outcome }));
+        }
+        log.append(batch).await.unwrap();
+        let events = log.read(&[Switched::key("")], None).await.events;
+        let hosts = ["laptop", "mail", "new", "server", "vm", "web"].map(|it| it.parse().unwrap());
+        let expected = [
+            "! laptop       failed to switch: error: permission denied",
+            "! mail         came back to its previous system: no boot",
+            "! new          has not switched yet",
+            "! vm           has not switched yet",
+            "! web          reboots when nobody is logged in",
+        ];
+        assert_eq!(diff::behind(hosts.iter(), &events, 2), expected);
     }
 }
