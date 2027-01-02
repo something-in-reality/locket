@@ -87,9 +87,9 @@ pub use iroh::endpoint::BindError;
 pub use state::{RELAY, State};
 pub use wire::Protocol;
 
-/// The streams that a peer can have open on a connection. The default of iroh, 100, is less than
-/// the visitors whose requests a host can pass on, and the log would wait for them.
-const STREAMS: u32 = 1024;
+/// The streams that a peer can have open on a connection. They are more than the 1,024 visitors whose
+/// requests and WebSockets a host can pass on, since the log would wait for them.
+const STREAMS: u32 = 2048;
 
 /// The relays and the address lookup that iroh's maintainers run, and mDNS in the local network.
 #[derive(Clone, Copy, Debug, Default)]

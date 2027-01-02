@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use daemon::{Daemon, SOCKET};
 use flake::LocalFlake;
-use locket_core::HostName;
+use locket_core::{HostName, Target};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use store::{BinaryCache, Build, DerivingPath, Event, Signatures, Store, StorePath, nar};
@@ -50,8 +50,8 @@ pub(crate) struct Host {
     /// The secrets by their path below `/run/secrets`.
     pub(crate) secrets: BTreeMap<String, Secret>,
     pub(crate) public: bool,
-    /// The local ports of the services of its modules, by their addresses.
-    pub(crate) addresses: BTreeMap<String, u16>,
+    /// The services of its modules, by their addresses.
+    pub(crate) addresses: BTreeMap<String, Target>,
     /// The records of its modules.
     pub(crate) records: Vec<Value>,
     /// The ids of the values `saved` that the host publishes.

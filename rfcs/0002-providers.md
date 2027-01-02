@@ -279,7 +279,7 @@ Port 53 of the first address, the DNS of the machine, remains open. The credenti
 
 ### The edge
 
-The records of the addresses of apps and services are `proxied`. A name that a module states as a record is not, since the proxy passes on only HTTP. A visitor connects to Cloudflare, which connects to the public host, checks its certificate, and passes the request on. The host does the same with and without the edge ([RFC 0003](0003-addresses.md)): it obtains its certificates with the challenge `http-01`, which passes through the proxy, and an app receives nothing that identifies a visitor.
+The records of the addresses of apps and services are `proxied`. A name that a module states as a record is not, since the proxy passes on only HTTP, and neither is the address of a service with its own certificate, since the proxy ends TLS. A visitor connects to Cloudflare, which connects to the public host, checks its certificate, and passes the request on. The host does the same with and without the edge ([RFC 0003](0003-addresses.md)): it obtains its certificates with the challenge `http-01`, which passes through the proxy, and an app receives nothing that identifies a visitor.
 
 The defaults of a zone are right, except these. [`example/`](../example/flake.nix) declares them: `ssl` in `settings`, and the others in one configuration rule and one cache rule. Locket sets none of them by itself.
 

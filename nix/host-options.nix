@@ -75,12 +75,30 @@ in
       );
     };
     addresses = lib.mkOption {
-      type = lib.types.attrsOf lib.types.port;
+      # As `locket` reads it.
+      type = lib.types.attrsOf (
+        lib.types.coercedTo lib.types.port (port: { inherit port; }) (
+          lib.types.attrTag {
+            port = lib.mkOption {
+              type = lib.types.port;
+              description = "The port of a service that answers HTTP.";
+            };
+            tls = lib.mkOption {
+              type = lib.types.port;
+              description = "The port of a service that has its own certificate. Its address is a public name without a path.";
+            };
+          }
+        )
+      );
       default = { };
-      example."mail.example.org" = 8080;
+      example = {
+        "photos.example.org" = 2342;
+        "mail.example.org".tls = 8443;
+      };
       description = ''
-        The addresses of the services of this host that answer HTTP, and their ports at the loopback address. They
-        are reached like the addresses of apps.
+        The addresses of the services of this host, and their ports at the loopback address. They are reached like the
+        addresses of apps. A service answers HTTP, or it has its own certificate and receives the connections with TLS
+        for its name as they are.
       '';
     };
     records = lib.mkOption {

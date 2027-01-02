@@ -1016,11 +1016,17 @@ async fn records_need_the_address_of_every_public_host() {
         batch.publish(host, Some(&Address { ipv4: ipv4.map(str::to_owned), ipv6 }));
         log.append(batch).await.unwrap();
     };
-    let route = |address: &str| {
-        let hosts = ["server".parse().unwrap()].into();
-        (address.to_owned(), Route { hosts, target: Target::Port(8080) })
+    let route = |(address, target): (&str, _)| {
+        (address.to_owned(), Route { hosts: ["server".parse().unwrap()].into(), target })
     };
-    let addresses = ["example.org", "example.org/charts", "mail.example.org", "a.localhost"];
+    let addresses = [
+        ("example.org", Target::Port(8080)),
+        ("example.org/charts", Target::Port(8080)),
+        ("mail.example.org", Target::Port(8080)),
+        // Cloudflare would end TLS for it.
+        ("mx.example.org", Target::Tls(8443)),
+        ("a.localhost", Target::Port(8080)),
+    ];
     let public = ["server", "spare"].map(|host| host.parse().unwrap()).into();
     let next = Declared { routes: addresses.map(route).into(), public, ..Declared::default() };
     let modules = [
@@ -1041,7 +1047,7 @@ async fn records_need_the_address_of_every_public_host() {
     let proxied: BTreeSet<_> = proxied.collect();
     let expected = ["A 203.0.113.7", "A 203.0.113.8", "AAAA 2001:db8::7"];
     assert_eq!(proxied, expected.map(|it| format!("example.org {it}")).into());
-    assert_eq!(records.len(), 9);
+    assert_eq!(records.len(), 13);
 }
 
 // r[provider.identity]
