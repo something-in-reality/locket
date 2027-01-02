@@ -101,6 +101,20 @@ let
         }
       ];
     }).config;
+  # A Mac that runs `server`, with these modules.
+  runsOnMac =
+    modules:
+    (mac.darwinConfigurations.laptop.extendModules {
+      modules = modules ++ [
+        {
+          system.stateVersion = 6;
+          services.locket.guests.server = {
+            memory = 4;
+            disk = 40;
+          };
+        }
+      ];
+    }).config;
   isGuest =
     name:
     (builtins.tryEval (lib.isString (runs name).systemd.services."systemd-vmspawn@${name}".preStart))
@@ -301,24 +315,17 @@ let
     };
     testGuestOfMac = {
       expr =
-        failed
-          (mac.darwinConfigurations.laptop.extendModules {
-            modules = [
-              # Hypervisor before it had guests.
-              { options.services.hypervisor.enable = lib.mkEnableOption "the app"; }
-              {
-                system.stateVersion = 6;
-                services.locket.guests.server = {
-                  memory = 4;
-                  cores = 2;
-                  disk = 40;
-                };
-              }
-            ];
-          }).config;
+        (runsOnMac [ { options.services.hypervisor.guests = lib.mkOption { }; } ])
+        .services.hypervisor.guests;
+      expected.server = {
+        memory = "4GiB";
+        disk_size = "40GiB";
+      };
+    };
+    testGuestOfMacWithoutHypervisor = {
+      expr = failed (runsOnMac [ ]);
       expected = [
         "a guest needs the app Hypervisor with its option `guests`: import `hypervisor.darwinModules.default`"
-        "Hypervisor gives each guest all but two cores of the Mac: remove `cores` from `services.locket.guests`"
       ];
     };
     testHome = {
