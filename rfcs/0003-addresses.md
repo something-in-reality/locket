@@ -34,8 +34,9 @@ visitor ── example.org ──> server ── the locket's network ──> wo
 
 - `example.org/charts` is the app `charts`, and every other path of `example.org` is the app `blog`.
 - An address below `localhost` is private. It is served on each host of the locket at the loopback address, to programs on that host only. `http://notes.localhost` works in the browser of `workstation`, wherever the app runs.
-- A module can give the service at a local port an address too: `services.locket.addresses."mail.example.org" = 8080;`.
-- A module that provides a service of its own, such as mail, opens its ports and obtains its certificate as in any NixOS module, and states its records.
+- A module can give the service at a local port an address too: `services.locket.addresses."photos.example.org" = 2342;`. The service can use WebSockets.
+- A service that has its own certificate states the port at which it ends TLS: `services.locket.addresses."mail.example.org".tls = 8443;`. It receives the connections for this name as they are, so it does not need port 443, not even to order its certificate.
+- A module that provides a service of its own, such as mail, opens its other ports as in any NixOS module, and states its records.
 
 ```text
 error: app `blog` has the address `example.org`, and no host is public: set `public = true` on a host
@@ -46,7 +47,7 @@ error: app `blog` and app `shop` have the address `example.org`: change one of t
 
 ### Public hosts
 
-`Declared` (RFC 0001) contains the names of the public hosts, and for each address its hosts and what answers there: an app, or a service of a module at a port. iroh determines the IPv4 and the IPv6 address at which a host can be reached from outside ([QUIC address discovery](https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/)). A public host publishes them as `address/<host>`, and so does every host while there is no configuration, since the first deployment makes DNS records with them (RFC 0002). The records of an app and of a module have the addresses of all public hosts, so they follow a change of an address.
+`Declared` (RFC 0001) contains the names of the public hosts, and for each address its hosts and what answers there: an app, or a service of a module at a port, which has its own certificate or not. iroh determines the IPv4 and the IPv6 address at which a host can be reached from outside ([QUIC address discovery](https://datatracker.ietf.org/doc/draft-ietf-quic-address-discovery/)). A public host publishes them as `address/<host>`, and so does every host while there is no configuration, since the first deployment makes DNS records with them (RFC 0002). The records of an app and of a module have the addresses of all public hosts, so they follow a change of an address.
 
 > `r[address.public]` A host that is not public MUST NOT accept a connection from outside the locket.
 
@@ -54,15 +55,31 @@ error: app `blog` and app `shop` have the address `example.org`: change one of t
 
 Each host accepts HTTP at the loopback address, at port 80. A public host accepts HTTP and HTTPS at all its addresses, and redirects requests from outside by HTTP to HTTPS. These are separate listeners: whether a host is public changes nothing for its own programs. If another program has a port, the host logs an error and tries again every 5 s, and it answers at the other ports in the meantime. Its daemon does not end, since the next deployment, which can correct this, needs it.
 
+The ports 80 and 443 of a public host belong to the proxy alone, and a service has any other port.
+
 The proxy chooses the app by the longest address that is a prefix of the URL in whole segments, and passes the request to a connected host of the app: itself, if it is one of them, and otherwise the first one. The request travels as HTTP/1.1 over a stream of the connection between the two hosts (RFC 0001), which remains open. The other host accepts it only from the hosts in the configuration, and does not pass it on. If no host of the app is connected, the status is 503, and if the other host does not answer, 502.
 
-A service of a module has an address like an app, and answers at a port of the loopback address of its host. It receives the request unchanged. The rules for apps below apply to it, except for the headers.
+A service of a module has an address like an app, and answers at a port of the loopback address of its host. The proxy sets `X-Forwarded-For` to the IP address of the visitor and `X-Forwarded-Proto` to `https` or `http`, in place of what the visitor has sent, and removes `Connection`, which concerns one connection only. Behind Cloudflare (RFC 0002), this address is one of Cloudflare's, and that of the visitor is in `CF-Connecting-IP`. Otherwise the service receives the request unchanged, with a body of any size.
+
+A service can accept a WebSocket. After the status 101, each host on the way passes on the bytes in both directions, until a side ends the connection. The proxy passes on no other upgrade, such as `h2c`, since the visitor could then send requests that the proxy does not see. An app answers a request for a WebSocket like every other one.
 
 An app receives the method, the URL, the body, and of the headers only `Content-Encoding`, `Content-Type`, `Range`, and those whose names begin with `Accept` or `If-`. None of them identifies the visitor.
 
 The host that runs the app reads the whole body into memory, where it also has the log. A body has at most 10 MiB. The host that the visitor reaches does not store the body, and passes it on while it arrives.
 
-A host has at most 128 connections of visitors at a time, and each ends after 5 min, including the TLS handshake. Without these limits, slow connections would leave no files and no memory for the log, which is in the same process. A further visitor waits until a connection ends. A connection between two hosts permits 1,024 streams, so the log, which uses the same connection, does not wait for web requests.
+The log is in the same process, and these limits leave it files and memory:
+
+| Limit | Value | Reason |
+|---|---|---|
+| connections of visitors | 1,024 | A game with some hundred players, each with a WebSocket and a few other connections of the browser. A further visitor waits until a connection ends. |
+| open files | 8,192 | A visitor of a service on the same host takes two. |
+| streams of a connection between two hosts | 2,048 | More than the visitors, so the log, which uses the same connection, does not wait for them. |
+| TLS handshake | 30 s | |
+| head of a request | 30 s, 64 KiB | The time also ends a connection that waits for its next request. |
+| time in which neither side sends | 5 min | Programs that use WebSockets usually send a ping every 20 to 60 s. |
+| bodies of requests to apps | 128 MiB together | A further request with a body waits. |
+
+A connection has no limit for its whole duration. It ends when its host is no longer public, or restarts its daemon.
 
 A website that a person visits can make the browser send requests to an address below `localhost`. The browser states the origin of such a request in `Sec-Fetch-Site` or `Origin`, and the proxy rejects it with the status 403.
 
@@ -70,19 +87,31 @@ A website that a person visits can make the browser send requests to an address 
 >
 > `r[proxy.headers]` An app MUST NOT receive the address of the visitor, or another header than these.
 >
-> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413. A host MUST NOT have more than 128 connections of visitors at a time, and MUST end each after 5 min.
+> `r[proxy.visitor]` A service MUST NOT receive an `X-Forwarded-For` or `X-Forwarded-Proto` that the visitor has sent.
+>
+> `r[proxy.upgrade]` A WebSocket between a visitor and a service MUST remain open while a side sends, and MUST end for both when a side ends it.
+>
+> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413. A host MUST NOT have more than 1,024 connections of visitors at a time. It MUST end one on which a TLS handshake or the head of a request takes more than 30 s, or nothing is sent for 5 min.
 >
 > `r[proxy.private]` A request from outside the locket MUST NOT reach an app whose address is below `localhost`.
 >
 > `r[proxy.same-origin]` A request to an address below `localhost` MUST be rejected if `Sec-Fetch-Site` is present and neither `same-origin` nor `none`, or if `Origin` is present and is not the origin of the URL.
 
+### Services with their own certificate
+
+A visitor names the domain in the first message of TLS, the `ClientHello`. If the address of the domain is that of a service with its own certificate, the proxy passes on this message and all following bytes unread, to this host or to another one, whatever protocol the visitor offers. So the service can answer the challenge `tls-alpn-01` by itself. Its address is a whole domain, which no other address can be below, and `locket deploy` rejects another one. The service does not learn the IP address of the visitor. At port 80, a request to the domain is redirected to HTTPS.
+
+The DNS record of such an address is not `proxied` (RFC 0002), since Cloudflare would end TLS.
+
+> `r[proxy.tls]` A connection to port 443 whose `ClientHello` has the domain of a service with its own certificate MUST reach this service with every byte that the visitor has sent. One with an unknown domain or none MUST be refused.
+
 ### Certificates
 
-A public host obtains a certificate for the name of each public address by ACME with the challenge `http-01`, which also passes a proxy that a provider places before the host. The certificates and the key of the account are in a directory of the host. It is a cache: a host that loses it orders again.
+A public host obtains a certificate for the name of each other public address by ACME with the challenge `http-01`, which also passes a proxy that a provider places before the host. The certificates and the key of the account are in a directory of the host. It is a cache: a host that loses it orders again.
 
-A module whose service needs a certificate uses [`security.acme`](https://nixos.org/manual/nixos/stable/#module-security-acme) of NixOS with its default webroot, `/var/lib/acme/acme-challenge`. The proxy answers a challenge from this directory if it contains the token.
+A module whose service needs a certificate for another port, such as that of IMAP, can also use [`security.acme`](https://nixos.org/manual/nixos/stable/#module-security-acme) of NixOS with its default webroot, `/var/lib/acme/acme-challenge`. The proxy answers a challenge from this directory if it contains the token.
 
-An order that fails is repeated after 1 s and then after twice the previous interval, up to 4.5 h, and from 1 s again when the host restarts or the public names change; the records of a name should therefore exist before its address, since an authority limits the failures in an hour.
+An order that fails is repeated after 1 s and then after twice the previous interval, up to 4.5 h, and from 1 s again when the host restarts; the records of a name should therefore exist before its address, since an authority limits the failures in an hour.
 
 > `r[certificate.renewed]` A certificate MUST be renewed at the latest when a third of its lifetime remains.
 
@@ -108,14 +137,15 @@ Every other host publishes only its relay, so whoever knows its endpoint ID does
 - After a restart, a host answers no request until it has read the log, and no challenge for the certificate of a module either, since only the log says that the host is public.
 - A name is reachable by IPv4 only if a public host has an IPv4 address.
 - With several public hosts, a certificate authority can ask one host for the challenge of another, which fails.
-- A host that disappears without closing its connections, for example because it sleeps, seems connected for up to 90 s. A request to one of its apps waits for up to 30 s, and is then answered with the status 502.
+- A host that disappears without closing its connections, for example because it sleeps, seems connected for up to 90 s. A request to one of its apps waits for up to 10 s, and is then answered with the status 502.
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
 - Whoever knows the endpoint ID of a machine at a cloud can look up its address.
-- A transfer that takes more than 5 min is cut, also one of a module.
-- One visitor can occupy all 128 connections. The host then answers nobody else, and its log continues.
+- A new release of Locket ends every WebSocket, since its daemon restarts.
+- One visitor can occupy all 1,024 connections, for as long as it sends something. The host then answers nobody else, and its log continues.
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.
 - A link on a website to an address below `localhost` does not work, since the browser marks it like any other request of the site.
-- WebSockets do not work, since an app answers with a whole response.
+- An app can't accept a WebSocket, since it answers with a whole response.
+- A service with its own certificate does not know who visits.
 
 ## Rationale and alternatives
 
@@ -128,6 +158,8 @@ Every other host publishes only its relay, so whoever knows its endpoint ID does
 **Why not `security.acme` of NixOS for the addresses of apps?** Its certificates are part of the system, so a new address would need a switch.
 
 **Why does the rule for origins not apply to public addresses?** It prevents that a website uses what a visitor may do and it may not. Every visitor of a public address may do the same, so the rule would only reject requests that are permitted, such as those of a form on another site. It has to apply where a visitor is recognized.
+
+**Why `tls = <port>`, and not `{ port = <port>; tls = true; }`?** A service has one port, which speaks HTTP or TLS. The proxy ends TLS for all others, so `tls = true` could be read as the opposite of what it does.
 
 **Why does the relay have no name?** A name needs a DNS record and a certificate, and with several public hosts it does not say which of them a host is connected to.
 

@@ -146,7 +146,7 @@ let
         path = "${hosts.nixosConfigurations.server.config.system.build.toplevel}";
         inherit secrets;
         public = true;
-        addresses."mail.example.org" = 8080;
+        addresses."mail.example.org".port = 8080;
         records = [
           { name = "mail.example.org"; }
           {
@@ -168,6 +168,15 @@ let
           "workstation"
           "workstation/mirror"
         ];
+      };
+    };
+    testAddressWithCertificate = {
+      expr =
+        (changed { services.locket.addresses."mx.example.org".tls = 8443; })
+        .config.services.locket.addresses;
+      expected = {
+        "mail.example.org".port = 8080;
+        "mx.example.org".tls = 8443;
       };
     };
     # r[address.published] The image is that of every host, also of one at home.

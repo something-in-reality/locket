@@ -83,10 +83,10 @@ pub struct Declared {
 }
 
 impl Declared {
-    /// Returns the domains of the addresses that are not private.
-    pub fn domains(&self) -> impl Iterator<Item = &str> {
-        let addresses = self.routes.keys().filter(|address| !is_private(address));
-        addresses.filter_map(|address| address.split('/').next())
+    /// Returns the domains of the addresses that are not private, and what answers there.
+    pub fn domains(&self) -> impl Iterator<Item = (&str, &Target)> {
+        let routes = self.routes.iter().filter(|(address, _)| !is_private(address));
+        routes.filter_map(|(address, route)| Some((address.split('/').next()?, &route.target)))
     }
 }
 
@@ -101,11 +101,15 @@ pub struct Route {
 
 /// What answers web requests on a host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Target {
     /// An app.
     App(AppName),
     /// A service of a module, at this port of the loopback address.
     Port(u16),
+    /// A service of a module that has its own certificate, at this port of the loopback address. It
+    /// receives every connection with TLS for the domain.
+    Tls(u16),
 }
 
 /// Returns whether only the programs of a host can reach `address`: its domain is `localhost` or

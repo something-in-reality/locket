@@ -34,20 +34,21 @@ use locket_core::{
 };
 use locket_log::{Store, storage};
 use locket_net::{Net, Protocol, RELAY, Stream};
-use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs::default_provider};
+use rustls::{ClientConfig, RootCertStore, ServerConfig, crypto::aws_lc_rs::default_provider};
 use rustls_acme::{AcmeConfig, caches::DirCache};
 use serde_json::json;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream},
     net::{TcpListener, TcpSocket, TcpStream},
     process::{Child, Command},
     sync::mpsc::{UnboundedReceiver, unbounded_channel},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
-use tokio_rustls::TlsConnector;
+use tokio_rustls::{TlsAcceptor, TlsConnector, client};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::*;
+use crate::{connection::HEAD, proxy::Visitor};
 
 /// The log of a host that is not the log host.
 const NO_LOG: Option<fn(Author) -> Ready<locket_log::Local>> = None;
@@ -79,7 +80,7 @@ impl Locket {
 
     /// Publishes a configuration with apps, given by their names, hosts and addresses, and with
     /// services, given by their addresses, hosts and ports.
-    async fn new(apps: &[(&str, &str, &str)], services: &[(&str, &str, u16)]) -> Self {
+    async fn new(apps: &[(&str, &str, &str)], services: &[(&str, &str, Target)]) -> Self {
         let locket = Self::empty().await;
         let route = |host: &str, target| Route { hosts: [host.parse().unwrap()].into(), target };
         let apps = apps.iter().map(|(name, host, address)| {
@@ -87,7 +88,7 @@ impl Locket {
         });
         let services = services
             .iter()
-            .map(|(address, host, port)| ((*address).to_owned(), route(host, Target::Port(*port))));
+            .map(|(address, host, target)| ((*address).to_owned(), route(host, target.clone())));
         let declared = Declared {
             public: ["server".parse().unwrap()].into(),
             routes: apps.chain(services).collect(),
@@ -155,15 +156,48 @@ impl Locket {
         let task = tokio::spawn(async move { follower.follow(&log).await });
         let web = Arc::new(Web::new(&net, credential, respond).await);
         let to_web = web.clone();
-        let router = net.serve(NO_LOG, move |_, _, stream| {
+        let router = net.serve(NO_LOG, move |_, protocol, stream| {
             let web = to_web.clone();
-            async move { web.answer_host(stream).await }
+            async move { web.serve_host(protocol, stream).await }
         });
         Host { web, net, _router: router, _task: AbortOnDropHandle::new(task) }
     }
 }
 
+/// Returns a visitor from outside, or a program of the host.
+fn visitor(is_outside: bool, is_secure: bool) -> Visitor {
+    let address = if is_outside { [192, 0, 2, 7] } else { [127, 0, 0, 1] };
+    Visitor { address: address.into(), is_secure }
+}
+
 impl Host {
+    /// Returns a connection of a visitor, after TLS if it is secure.
+    fn connect(&self, is_outside: bool, is_secure: bool) -> DuplexStream {
+        let (stream, accepted) = tokio::io::duplex(1024);
+        let (web, visitor) = (self.web.clone(), visitor(is_outside, is_secure));
+        tokio::spawn(async move {
+            connection::serve(accepted, |request| web.answer(request, visitor)).await;
+        });
+        stream
+    }
+
+    /// Begins TLS as a visitor that asks for a name and offers a protocol.
+    async fn connect_tls(
+        &self,
+        name: &str,
+        protocol: &[u8],
+    ) -> io::Result<client::TlsStream<DuplexStream>> {
+        let (stream, accepted) = tokio::io::duplex(1024);
+        let web = self.web.clone();
+        tokio::spawn(async move { web.serve_tls(accepted, Some(visitor(true, true))).await });
+        let client = CaTlsConfig::insecure_skip_verify();
+        let mut client = client.client_config(Arc::new(default_provider())).unwrap();
+        client.alpn_protocols = vec![protocol.to_vec()];
+        let name = name.to_owned().try_into().unwrap();
+        let handshake = TlsConnector::from(Arc::new(client)).connect(name, stream);
+        timeout(Duration::from_secs(10), handshake).await?
+    }
+
     /// Sends a request with headers that identify a visitor, by the scheme of `url`, and returns the status and the body.
     async fn post(&self, is_outside: bool, url: &str) -> (u16, String) {
         let url = url.parse::<Uri>().unwrap();
@@ -173,6 +207,10 @@ impl Host {
             .header("cookie", "visitor=1")
             .header("forwarded", "for=192.0.2.1")
             .header("x-forwarded-for", "192.0.2.1")
+            .header("x-forwarded-for", "192.0.2.2")
+            .header("x-forwarded-proto", "ftp")
+            .header("connection", "x-forwarded-for, upgrade")
+            .header("upgrade", "h2c")
             .body(Full::new(Bytes::from_static(b"hello")))
             .unwrap();
         // Visitors from outside use HTTPS.
@@ -186,11 +224,7 @@ impl Host {
         is_secure: bool,
         request: Request<Full<Bytes>>,
     ) -> (u16, String) {
-        let (stream, accepted) = tokio::io::duplex(1024);
-        let web = self.web.clone();
-        tokio::spawn(async move {
-            proxy::serve(accepted, |request| web.answer(request, is_outside, is_secure)).await;
-        });
+        let stream = self.connect(is_outside, is_secure);
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         tokio::spawn(connection);
         let (head, body) = sender.send_request(request).await.unwrap().into_parts();
@@ -211,7 +245,7 @@ fn listen(web: Arc<Web>) -> (AbortOnDropHandle<()>, UnboundedReceiver<(u16, Sock
             Ok(listener)
         }
     };
-    let task = async move { web.listen(bind, certificates::lets_encrypt).await };
+    let task = async move { web.listen(bind, tls::lets_encrypt).await };
     (AbortOnDropHandle::new(tokio::spawn(task)), listeners)
 }
 
@@ -277,7 +311,7 @@ async fn a_visitor_waits_while_there_are_too_many() {
     let locket = Locket::new(&[("notes", "workstation", "notes.localhost")], &[]).await;
     let web = locket.host("workstation").await.web;
     // All but one of the visitors are there.
-    let others = u32::try_from(proxy::VISITORS).unwrap() - 1;
+    let others = u32::try_from(listen::VISITORS).unwrap() - 1;
     let _others = web.visitors.clone().acquire_many_owned(others).await.unwrap();
     let (_task, mut listeners) = listen(web);
     let (_, address) = listeners.recv().await.unwrap();
@@ -331,8 +365,8 @@ async fn a_request_reaches_the_service_of_a_module_unchanged() {
     unused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let unused_port = unused.local_addr().unwrap().port();
     let services = [
-        ("mail.example.org", "workstation", port),
-        ("mail.example.org/admin", "workstation", unused_port),
+        ("mail.example.org", "workstation", Target::Port(port)),
+        ("mail.example.org/admin", "workstation", Target::Port(unused_port)),
     ];
     let locket = Locket::new(&[("blog", "server", "example.org")], &services).await;
     let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
@@ -351,9 +385,209 @@ async fn a_request_reaches_the_service_of_a_module_unchanged() {
     assert_eq!(answer, (200, "ok".to_owned()));
     assert!(request.starts_with("POST /login?next=1 HTTP/1.1\r\n"), "{request}");
     assert!(request.contains("cookie: visitor=1\r\n"), "{request}");
+    // r[proxy.visitor]
+    let forwarded = request.lines().filter(|line| line.starts_with("x-forwarded"));
+    let expected = ["x-forwarded-for: 192.0.2.7", "x-forwarded-proto: https"];
+    assert_eq!(forwarded.collect::<Vec<_>>(), expected);
+    // Only the upgrade to a WebSocket is passed on.
+    assert!(!request.contains("connection") && !request.contains("upgrade"), "{request}");
 
     let (status, _) = server.post(true, "https://mail.example.org/admin").await;
     assert_eq!(status, 502);
+}
+
+/// Runs a service that accepts each WebSocket and returns what it receives. It closes the connection
+/// after the message `done`.
+async fn echo() -> Target {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let request = head(&mut stream).await;
+                assert!(request.contains("upgrade: websocket\r\n"), "{request}");
+                assert!(request.contains("connection: upgrade\r\n"), "{request}");
+                let accepted = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\
+                                Upgrade: websocket\r\nSec-WebSocket-Accept: key\r\n\r\nhello";
+                stream.write_all(accepted.as_bytes()).await.unwrap();
+                let mut message = [0; 4];
+                while stream.read_exact(&mut message).await.is_ok() && message != *b"done" {
+                    stream.write_all(&message).await.unwrap();
+                }
+            });
+        }
+    });
+    Target::Port(port)
+}
+
+/// Reads the head of a request or a response.
+async fn head(stream: &mut (impl AsyncRead + Unpin)) -> String {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.unwrap());
+    }
+    String::from_utf8(head).unwrap()
+}
+
+/// Opens a WebSocket, and reads the first message, which the service sends with its response.
+async fn open(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), host: &str) {
+    let request = format!(
+        "GET /play HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive, Upgrade\r\n\
+         Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: key\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let response = head(stream).await;
+    assert!(response.starts_with("HTTP/1.1 101 "), "{response}");
+    assert!(response.contains("sec-websocket-accept: key\r\n"), "{response}");
+    let mut hello = [0; 5];
+    stream.read_exact(&mut hello).await.unwrap();
+    assert_eq!(hello, *b"hello");
+}
+
+/// Returns whether the other side ends the stream and sends nothing before.
+async fn ends(stream: &mut (impl AsyncRead + Unpin)) -> bool {
+    let end = timeout(Duration::from_secs(10), stream.read_u8()).await.unwrap();
+    end.is_err_and(|error| error.kind() == io::ErrorKind::UnexpectedEof)
+}
+
+/// Sends a message, and returns the answer.
+async fn echoed(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> [u8; 4] {
+    let mut message = *b"ping";
+    stream.write_all(&message).await.unwrap();
+    message.fill(0);
+    stream.read_exact(&mut message).await.unwrap();
+    message
+}
+
+// r[proxy.upgrade]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_reaches_a_service_on_each_host_until_a_side_ends_it() {
+    let (near, far) = (echo().await, echo().await);
+    let services = [("near.example.org", "server", near), ("far.example.org", "workstation", far)];
+    let locket = Locket::new(&[("blog", "server", "example.org")], &services).await;
+    let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
+    for host in ["near.example.org", "far.example.org"] {
+        // The service ends the first one.
+        let mut stream = server.connect(true, true);
+        open(&mut stream, host).await;
+        assert_eq!(echoed(&mut stream).await, *b"ping");
+        stream.write_all(b"done").await.unwrap();
+        assert!(ends(&mut stream).await);
+    }
+    // An app answers like to any other request.
+    let mut stream = server.connect(true, true);
+    let request = b"GET / HTTP/1.1\r\nHost: example.org\r\nConnection: Upgrade\r\n\
+                    Upgrade: websocket\r\n\r\n";
+    stream.write_all(request).await.unwrap();
+    assert!(head(&mut stream).await.starts_with("HTTP/1.1 200 "));
+}
+
+// r[proxy.upgrade]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_learns_that_the_visitor_has_ended_a_websocket() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = Target::Port(listener.local_addr().unwrap().port());
+    let services =
+        [("near.example.org", "server", port.clone()), ("far.example.org", "workstation", port)];
+    let locket = Locket::new(&[], &services).await;
+    let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
+    for host in ["near.example.org", "far.example.org"] {
+        let mut visitor = server.connect(true, true);
+        let service = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            head(&mut stream).await;
+            let accepted = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\
+                            Upgrade: websocket\r\nSec-WebSocket-Accept: key\r\n\r\nhello";
+            stream.write_all(accepted.as_bytes()).await.unwrap();
+            stream
+        };
+        let (mut service, ()) = tokio::join!(service, open(&mut visitor, host));
+        drop(visitor);
+        assert!(ends(&mut service).await);
+    }
+}
+
+// r[proxy.tls]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_with_its_own_certificate_receives_the_connection_unread() {
+    let certified = rcgen::generate_simple_self_signed(["mail.example.org".to_owned()]).unwrap();
+    let certificate = certified.cert.der().clone();
+    let server = ServerConfig::builder_with_provider(Arc::new(default_provider()));
+    let server = server.with_safe_default_protocol_versions().unwrap().with_no_client_auth();
+    let key = certified.signing_key.serialize_der().try_into().unwrap();
+    let mut server = server.with_single_cert(vec![certificate.clone()], key).unwrap();
+    server.alpn_protocols = vec![b"acme-tls/1".to_vec(), b"h2".to_vec()];
+    let acceptor = TlsAcceptor::from(Arc::new(server));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = Target::Tls(listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let mut stream = acceptor.accept(stream).await.unwrap();
+                let received = stream.read_u8().await.unwrap();
+                stream.write_u8(received + 1).await.unwrap();
+                stream.shutdown().await.unwrap();
+            });
+        }
+    });
+
+    let services =
+        [("mail.example.org", "server", port.clone()), ("mx.example.org", "workstation", port)];
+    let locket = Locket::new(&[], &services).await;
+    let (server, _workstation) = (locket.host("server").await, locket.host("workstation").await);
+    for name in ["mail.example.org", "MX.example.org"] {
+        for protocol in [&b"acme-tls/1"[..], b"h2"] {
+            let mut stream = server.connect_tls(name, protocol).await.unwrap();
+            let session = stream.get_ref().1;
+            assert_eq!(session.peer_certificates().unwrap()[0], certificate);
+            assert_eq!(session.alpn_protocol(), Some(protocol));
+            stream.write_u8(7).await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), 8);
+            assert_eq!(stream.read_to_end(&mut Vec::new()).await.unwrap(), 0);
+        }
+    }
+    // No address has the first name, and the second is an IP address, which is not sent.
+    for name in ["www.example.org", "192.0.2.7"] {
+        assert!(server.connect_tls(name, b"http/1.1").await.is_err());
+    }
+
+    // By HTTP, its name is like the others. A connection for another name does not reach it.
+    let request =
+        || Request::get("/a").header(HOST, "mail.example.org").body(Full::default()).unwrap();
+    for is_outside in [true, false] {
+        let answer = server.send(is_outside, false, request()).await;
+        assert_eq!(answer, (308, "https://mail.example.org/a".to_owned()));
+    }
+    assert_eq!(server.send(true, true, request()).await.0, 421);
+}
+
+// r[proxy.limit]
+#[tokio::test]
+async fn a_visitor_that_does_not_begin_tls_is_disconnected() {
+    let locket = Locket::new(&[], &[]).await;
+    let server = locket.host("server").await;
+    tokio::time::pause();
+    let (_visitor, accepted) = tokio::io::duplex(1024);
+    let start = Instant::now();
+    let ended = server.web.serve_tls(accepted, Some(visitor(true, true))).await;
+    assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!((HEAD..HEAD * 2).contains(&start.elapsed()));
+}
+
+// r[proxy.limit]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_without_a_body_does_not_wait_for_the_memory_of_others() {
+    let locket = Locket::new(&[("blog", "server", "example.org")], &[]).await;
+    let server = locket.host("server").await;
+    let others = server.web.bodies.acquire_many(proxy::BODIES.try_into().unwrap()).await.unwrap();
+    let request = Request::get("/").header(HOST, "example.org").body(Full::default()).unwrap();
+    assert_eq!(server.send(true, true, request).await.0, 200);
+    let post = server.post(true, "https://example.org/");
+    tokio::pin!(post);
+    assert!(timeout(Duration::from_millis(500), &mut post).await.is_err());
+    drop(others);
+    assert_eq!(timeout(Duration::from_secs(10), post).await.unwrap().0, 200);
 }
 
 // r[address.public]
@@ -375,11 +609,15 @@ async fn only_a_public_host_listens_at_all_addresses() {
     let is_open = async |port| TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.is_ok();
     // The host becomes private, and then public again.
     let first = public().await;
+    let mut visitor = TcpStream::connect((Ipv6Addr::LOCALHOST, first[0])).await.unwrap();
+    visitor.write_all(b"GET / HTTP/1.1\r\nHost: none\r\n\r\n").await.unwrap();
+    assert_eq!(visitor.read_u8().await.unwrap(), b'H');
     locket.deploy(2, &Declared::default()).await;
     for port in first {
         let closes = async { while is_open(port).await {} };
         timeout(Duration::from_secs(10), closes).await.unwrap();
     }
+    timeout(Duration::from_secs(10), visitor.read_to_end(&mut Vec::new())).await.unwrap().unwrap();
     TcpStream::connect(own).await.unwrap();
     let declared = Declared { public: ["server".parse().unwrap()].into(), ..Declared::default() };
     locket.deploy(3, &declared).await;
@@ -405,9 +643,9 @@ fn listen_at(
     let keep = Arc::new(keep);
     let bind = move |(address, port)| {
         let (port, keep) = (ports[&port], keep.clone());
-        async move { proxy::bind((address, port)).await.inspect(|listener| keep(listener)) }
+        async move { listen::bind((address, port)).await.inspect(|listener| keep(listener)) }
     };
-    let task = async move { web.listen(bind, certificates::lets_encrypt).await };
+    let task = async move { web.listen(bind, tls::lets_encrypt).await };
     AbortOnDropHandle::new(tokio::spawn(task))
 }
 
@@ -548,18 +786,26 @@ async fn a_public_host_publishes_its_addresses() {
     }
 }
 
-#[test]
-fn a_public_name_has_a_certificate() {
-    let target = Target::Port(80);
-    let route = |address: &str| {
-        (
-            address.to_owned(),
-            Route { hosts: ["server".parse().unwrap()].into(), target: target.clone() },
-        )
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_name_has_a_certificate() {
+    let route = |(address, target): (&str, _)| {
+        (address.to_owned(), Route { hosts: ["server".parse().unwrap()].into(), target })
     };
-    let addresses = ["Example.org", "example.org/charts", "notes.localhost", "localhost/a"];
-    let declared = Declared { routes: addresses.map(route).into(), ..Declared::default() };
-    assert_eq!(routes::names(&declared), ["example.org".to_owned()].into());
+    let routes = [
+        ("Example.org", Target::Port(80)),
+        ("example.org/charts", Target::Port(80)),
+        ("mail.example.org", Target::Tls(443)),
+        ("notes.localhost", Target::Port(80)),
+        ("localhost/a", Target::Port(80)),
+    ];
+    let routes = routes.map(route).into();
+    let public = ["server".parse().unwrap()].into();
+    let state =
+        State { declared: Declared { routes, public, ..Declared::default() }, ..State::default() };
+    let locket = Locket::new(&[], &[]).await;
+    let names = ["example.org".to_owned()].into();
+    assert_eq!(locket.host("server").await.web.names(&state), names);
+    assert_eq!(locket.host("workstation").await.web.names(&state), [].into());
 }
 
 // r[relay.members]
@@ -601,7 +847,8 @@ async fn a_command_reaches_a_host_by_a_relay_of_the_locket() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_certificate_is_obtained_and_renewed() {
     let directory = tempfile::tempdir().unwrap();
-    let locket = Locket::new(&[("blog", "server", "example.org")], &[]).await;
+    let service = [("example.org/play", "server", echo().await)];
+    let locket = Locket::new(&[("blog", "server", "example.org")], &service).await;
     let web = locket.host("server").await.web;
     let bind = async || TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (http, https, relay) = (bind().await, bind().await, bind().await);
@@ -639,12 +886,18 @@ async fn a_certificate_is_obtained_and_renewed() {
     };
     let limit = Duration::from_secs(60);
     let first = timeout(limit, certificate()).await.unwrap();
+    let stream = TcpStream::connect(to_https).await.unwrap();
+    let name = "example.org".try_into().unwrap();
+    let mut stream = client.connect(name, stream).await.unwrap();
+    open(&mut stream, "example.org").await;
     let renewed = async {
         while certificate().await == first {
             sleep(Duration::from_millis(500)).await;
         }
     };
     timeout(limit, renewed).await.unwrap();
+    // A connection that began with the first certificate continues.
+    assert_eq!(echoed(&mut stream).await, *b"ping");
 }
 
 /// Starts Pebble, a small ACME server, which finds every name at the loopback address. Returns how

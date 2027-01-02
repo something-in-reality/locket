@@ -535,12 +535,13 @@ fn routes(
         Some((address, Route { hosts: app.hosts.clone(), target }))
     });
     let services = hosts.iter().flat_map(|(name, host)| {
-        let route = |port| Route { hosts: [name.clone()].into(), target: Target::Port(port) };
-        host.addresses.iter().map(move |(address, port)| (address, route(*port)))
+        let route =
+            |target: &Target| Route { hosts: [name.clone()].into(), target: target.clone() };
+        host.addresses.iter().map(move |(address, target)| (address, route(target)))
     });
     let owner = |Route { hosts, target }: &Route| match target {
         Target::App(name) => format!("app `{name}`"),
-        Target::Port(port) => {
+        Target::Port(port) | Target::Tls(port) => {
             let host = hosts.first().map_or_default(HostName::to_string);
             format!("port {port} of host `{host}`")
         }
@@ -555,6 +556,22 @@ fn routes(
         if let Some(other) = routes.insert(address.clone(), route.clone()) {
             let (one, other) = (owner(&other), owner(&route));
             bail!("{one} and {other} have the address `{address}`: change one of them");
+        }
+    }
+    // r[proxy.tls]
+    for (address, route) in routes.iter().filter(|(_, it)| matches!(it.target, Target::Tls(_))) {
+        ensure!(
+            !address.contains('/') && !is_private(address),
+            "{} has its own certificate at `{address}`: use a public name without a path",
+            owner(route)
+        );
+        let below = format!("{address}/");
+        if let Some((other, route)) = routes.iter().find(|(other, _)| other.starts_with(&below)) {
+            bail!(
+                "{} has the address `{other}`, and a service with its own certificate has \
+                 `{address}`: change one of them",
+                owner(route)
+            );
         }
     }
     Ok(routes)
@@ -741,7 +758,7 @@ mod tests {
 
     #[test]
     fn an_address_has_one_owner_and_a_public_host_if_it_is_public() {
-        let error = |apps: &[(&str, &str)], service: Option<&str>, public: bool| {
+        let error = |apps: &[(&str, &str)], service: Option<(&str, Target)>, public: bool| {
             let app = |(name, address): &(&str, &str)| {
                 let app = json!({
                     "hosts": ["server"], "component": "", "derivation": "", "secrets": {},
@@ -749,7 +766,7 @@ mod tests {
                 });
                 (name.parse().unwrap(), serde_json::from_value(app).unwrap())
             };
-            let addresses = service.map(|address| (address.to_owned(), 8080));
+            let addresses = service.map(|(address, target)| (address.to_owned(), target));
             let host = json!({
                 "path": "", "secrets": {}, "derivation": "", "public": public, "records": [], "saves": [],
                 "addresses": addresses.into_iter().collect::<BTreeMap<_, _>>(),
@@ -759,16 +776,23 @@ mod tests {
             routes.err().map_or_default(|error| error.to_string())
         };
         let (blog, shop) = (("blog", "example.org"), ("shop", "example.org"));
-        let service = Some("example.org");
+        let service = || Some(("example.org", Target::Port(8080)));
 
         assert_eq!(error(&[blog, ("shop", "example.org/shop")], None, true), "");
-        assert_eq!(error(&[("notes", "notes.localhost")], Some("localhost/mail"), false), "");
+        assert_eq!(
+            error(
+                &[("notes", "notes.localhost")],
+                Some(("localhost/mail", Target::Port(8080))),
+                false
+            ),
+            ""
+        );
         assert_eq!(
             error(&[blog, shop], None, true),
             "app `blog` and app `shop` have the address `example.org`: change one of them"
         );
         assert_eq!(
-            error(&[blog], service, true),
+            error(&[blog], service(), true),
             "app `blog` and port 8080 of host `server` have the address `example.org`: \
              change one of them"
         );
@@ -778,7 +802,25 @@ mod tests {
              set `public = true` on a host"
         );
         assert!(
-            error(&[], service, false).starts_with("port 8080 of host `server` has the address")
+            error(&[], service(), false).starts_with("port 8080 of host `server` has the address")
+        );
+
+        // r[proxy.tls]
+        let tls = |address| Some((address, Target::Tls(8443)));
+        assert_eq!(error(&[blog], tls("mail.example.org"), true), "");
+        for address in ["mail.example.org/a", "mail.localhost"] {
+            assert_eq!(
+                error(&[blog], tls(address), true),
+                format!(
+                    "port 8443 of host `server` has its own certificate at `{address}`: \
+                     use a public name without a path"
+                )
+            );
+        }
+        assert_eq!(
+            error(&[("shop", "example.org/shop")], tls("example.org"), true),
+            "app `shop` has the address `example.org/shop`, and a service with its own \
+             certificate has `example.org`: change one of them"
         );
     }
 

@@ -25,26 +25,29 @@
 //! }
 //! ```
 
-mod certificates;
+mod connection;
+mod listen;
 mod proxy;
 mod relay;
-mod routes;
 #[cfg(test)]
 mod tests;
+mod tls;
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use bytes::Bytes;
 use derive_more::Debug;
 use futures::{FutureExt, future::BoxFuture};
 use http::{Request, Response};
 use iroh::{Watcher, unstable_net_report::NetReport};
-use locket_core::{Address, AppName, Credential, Log, publish};
-use locket_net::{Net, State};
+use locket_core::{Address, AppName, Credential, Log, Target, publish};
+use locket_net::{Net, Protocol, State, Stream};
 use tokio::sync::{Semaphore, watch};
-use tokio_rustls::TlsAcceptor;
 
-use crate::certificates::Orders;
+use crate::tls::Certificate;
 
 /// Answers a request with an app of this host, or returns `None` if it does not run.
 type Respond = Box<
@@ -58,10 +61,12 @@ pub struct Web {
     credential: Credential,
     net: Net,
     state: watch::Receiver<State>,
-    orders: watch::Sender<Orders>,
-    tls: TlsAcceptor,
+    /// The certificates by their names.
+    certificates: watch::Sender<BTreeMap<String, Certificate>>,
     /// The connections of visitors that can still be accepted.
     visitors: Arc<Semaphore>,
+    /// The bytes in memory that bodies of requests to apps can still take.
+    bodies: Semaphore,
     respond: Respond,
 }
 
@@ -79,14 +84,13 @@ impl Web {
     where
         F: Future<Output = Option<Response<Bytes>>> + Send + 'static,
     {
-        let orders = watch::Sender::default();
         Self {
             credential,
             net: net.clone(),
             state: net.state().await,
-            tls: certificates::tls(orders.subscribe()),
-            orders,
-            visitors: Arc::new(Semaphore::new(proxy::VISITORS)),
+            certificates: watch::Sender::default(),
+            visitors: Arc::new(Semaphore::new(listen::VISITORS)),
+            bodies: Semaphore::new(proxy::BODIES),
             respond: Box::new(move |app, request| respond(app, request).boxed()),
         }
     }
@@ -94,13 +98,30 @@ impl Web {
     /// Answers visitors as the configuration declares, and publishes the addresses of this host
     /// while it is public. Does not return.
     pub async fn serve(self: Arc<Self>, log: &impl Log) {
-        let listen = self.listen(proxy::bind, certificates::lets_encrypt);
+        let listen = self.listen(listen::bind, tls::lets_encrypt);
         tokio::join!(listen, self.publish_address(log));
+    }
+
+    /// Serves a stream that another host opens with [`Protocol::Web`] or [`Protocol::Tls`].
+    pub async fn serve_host(&self, protocol: Protocol, stream: Stream) {
+        if protocol != Protocol::Tls {
+            connection::serve(stream, |request| self.answer_host(request)).await;
+        } else if let Err(error) = self.serve_tls(stream, None).await {
+            tracing::debug!("a connection with TLS ended: {error}");
+        }
     }
 
     /// Returns whether the host accepts connections from outside the locket.
     fn is_public(&self, state: &State) -> bool {
         state.declared.public.contains(&self.credential.name)
+    }
+
+    /// Returns the names whose certificates the host needs: those of the public addresses, except for
+    /// services that have their own.
+    fn names(&self, state: &State) -> BTreeSet<String> {
+        let domains = state.declared.domains().filter(|_| self.is_public(state));
+        let domains = domains.filter(|(_, target)| !matches!(target, Target::Tls(_)));
+        domains.map(|(name, _)| name.to_ascii_lowercase()).collect()
     }
 
     /// Publishes the addresses of this host as iroh determines them, while it is public or there is

@@ -25,6 +25,7 @@ use locket_log::{Store, storage};
 use locket_net::{Net, Protocol, Public, Stream};
 use locket_runtime::Runtime;
 use locket_web::Web;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use ssh_key::public::{Ed25519PublicKey, KeyData};
 use tokio::runtime::{Builder, Handle};
 use tokio::time::{Instant, sleep, timeout};
@@ -62,6 +63,7 @@ async fn credential() -> Result<Credential> {
 /// Runs the daemon until it is terminated or the log is closed.
 pub(crate) async fn run() -> Result<()> {
     let mut terminate = unix::signal(unix::SignalKind::terminate())?;
+    permit_files()?;
     let credential = credential().await?;
     let port = env::var("LOCKET_PORT").ok().map(|port| port.parse()).transpose()?;
     let net = Net::host(credential.key.clone(), credential.locket, Public { port }).await?;
@@ -83,6 +85,14 @@ pub(crate) async fn run() -> Result<()> {
     };
     router.shutdown().await?;
     result
+}
+
+/// Permits 8,192 open files: 1,024 visitors have up to two each, and systemd and launchd permit 1,024
+/// and 256 unless a program asks for more.
+fn permit_files() -> io::Result<()> {
+    let Rlimit { maximum, .. } = getrlimit(Resource::Nofile);
+    let current = Some(maximum.map_or(8192, |maximum| maximum.min(8192)));
+    Ok(setrlimit(Resource::Nofile, Rlimit { current, maximum })?)
 }
 
 // r[host.connected]
@@ -196,9 +206,9 @@ async fn accept(net: Net, peer: Author, protocol: Protocol, mut stream: Stream) 
                 let mut sshd = connect(&address).await?;
                 tokio::io::copy_bidirectional(&mut stream, &mut sshd).await.map(drop)
             }
-            (Protocol::Web, _) => {
+            (Protocol::Web | Protocol::Tls, _) => {
                 let (threads, web) = WEB.wait().await;
-                threads.spawn(async move { web.answer_host(stream).await });
+                threads.spawn(async move { web.serve_host(protocol, stream).await });
                 Ok(())
             }
             (Protocol::Backup | Protocol::Mirror, Author::Host(host)) => {

@@ -39,10 +39,12 @@ pub enum Protocol {
     Login,
     /// HTTP/2 with the repository of a host's backup, which the log host has.
     Backup,
-    /// HTTP/1.1 with one web request.
+    /// HTTP/1.1 with one web request, and the WebSocket that it opens.
     Web,
     /// SFTP with the storage of the log, which a mirror reads.
     Mirror,
+    /// TLS between a visitor and a service.
+    Tls,
 }
 
 /// Returns what the connecting machine signs with its key: the channel binding `tls-exporter` of
