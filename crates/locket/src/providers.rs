@@ -13,7 +13,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
-use jiff::Timestamp;
 use locket_core::{
     self as core, Address, Answer, AppName, Argument, Author, Batch, Command, Connected, Declared,
     Encoded, Encrypted, Event, Failed, HostName, Log, Output, Record, SecretKey, Signed, Switched,
@@ -197,14 +196,6 @@ impl<O: Outside> Outside for Vendor<O> {
 
     fn run(&self, command: Command) -> impl Future<Output = Output> + Send {
         self.outside.run(command)
-    }
-
-    fn now(&self) -> Timestamp {
-        self.outside.now()
-    }
-
-    fn seed(&self) -> [u8; 32] {
-        self.outside.seed()
     }
 }
 

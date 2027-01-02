@@ -4,14 +4,13 @@ use std::io;
 
 use http::{Request, Response};
 use http_body_util::BodyExt;
-use jiff::Timestamp;
 use locket_core::{Command, Output};
 use locket_runtime::{Body, KEPT, Outside};
 use tokio::process;
 
 use crate::process::run;
 
-/// The network, the programs, the clock and the randomness of the host.
+/// The network and the programs of the host.
 #[derive(Clone)]
 pub(crate) struct Internet(reqwest::Client);
 
@@ -41,14 +40,6 @@ impl Outside for Internet {
                 Output { status: None, stdout: Vec::new(), stderr: error.to_string().into() }
             }
         }
-    }
-
-    fn now(&self) -> Timestamp {
-        Timestamp::now()
-    }
-
-    fn seed(&self) -> [u8; 32] {
-        rand::random()
     }
 }
 

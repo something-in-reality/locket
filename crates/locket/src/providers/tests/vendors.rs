@@ -12,7 +12,6 @@ use std::{
 use bytes::Bytes;
 use http::{HeaderValue, Request, Response, header};
 use http_body_util::{BodyExt as _, Full};
-use jiff::Timestamp;
 use locket_core::{Command, Output};
 use locket_runtime::{Body, Outside};
 use rand::{RngExt, rngs::StdRng, seq::IndexedRandom};
@@ -107,14 +106,6 @@ impl Outside for Server {
 
     fn run(&self, _: Command) -> impl Future<Output = Output> + Send {
         pending()
-    }
-
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-
-    fn seed(&self) -> [u8; 32] {
-        [0; 32]
     }
 }
 

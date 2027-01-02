@@ -26,8 +26,8 @@ pub type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 /// The network, the programs, the clock and the randomness that apps use.
 ///
-/// `locket host` implements it with the network. A simulation generates answers, faults and times from
-/// a seed, and runs under [tokio's paused clock](https://docs.rs/tokio/latest/tokio/time/fn.pause.html), which measures the intervals
+/// `locket host` implements it with the network. The clock and the randomness are those of this machine.
+/// A simulation replaces them, generates answers, faults and times from a seed, and runs under [tokio's paused clock](https://docs.rs/tokio/latest/tokio/time/fn.pause.html), which measures the intervals
 /// between attempts.
 pub trait Outside: Send + Sync + 'static {
     /// Sends a request to an account, and returns the response.
@@ -47,10 +47,14 @@ pub trait Outside: Send + Sync + 'static {
     fn run(&self, command: Command) -> impl Future<Output = Output> + Send;
 
     /// Returns the time.
-    fn now(&self) -> Timestamp;
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
+    }
 
     /// Returns the seed of the random numbers with which a web request is answered.
-    fn seed(&self) -> [u8; 32];
+    fn seed(&self) -> [u8; 32] {
+        rand::random()
+    }
 }
 
 /// The time that a service has for the beginning of its response, and for each part of it. It has a
