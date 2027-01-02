@@ -162,7 +162,7 @@ The text `locket:credential/<host>` in the body of a request is replaced by the 
 
 > `r[provider.secret]` A token and the credential of a host MUST NOT be in the memory of a component, in an event, or in a message of `locket`.
 
-`locket diff` sends the requests with the method `GET`. It answers every other request itself, with the status 200 and the body of the request, so the provider continues as if the change had been made. The lines are therefore those that `locket deploy` prints. A request that depends on a value that only the vendor chooses, such as an address, contains null in `locket diff`. Since nothing changes, it starts all providers at once, while the configuration is evaluated, and prints their lines in the order of `locket deploy`.
+`locket diff` sends the requests with the method `GET`. It answers every other request itself, with the status 200 and the body of the request, so the provider continues as if the change had been made. The lines are therefore those that `locket deploy` prints. A request that depends on a value that only the vendor chooses, such as an address, contains null in `locket diff`. Since nothing changes, it runs the providers of records while the systems are built, and the others while the configuration is evaluated, and prints the lines of each when it has ended. `locket deploy` runs each provider twice: first like `locket diff`, which prints the lines, and then with all requests.
 
 > `r[provider.diff]` `locket diff` MUST NOT change a resource, and MUST print each field that `locket deploy` then changes, also one that Locket sets by itself.
 
@@ -176,7 +176,7 @@ The runtime repeats a request after an error of the network, a status 5xx, 408, 
 
 `locket deploy` first checks the configuration: the commit, the evaluation, the links of the apps and the secrets. Then it runs the providers of machines, builds the systems, which a new machine can do, and stores them. If the log does not answer, its host can lack its machine, without which there is no deployed commit to compare. In this case the providers first make only this machine and what it needs, and `locket deploy` says so.
 
-> `r[provider.first]` `locket deploy` MUST NOT change a resource before the checks that can refuse the deployment, except that it makes the missing machine of the log host. Every provider MUST make all of its checks before its first change, so an error that it finds itself leaves the resources as they are.
+> `r[provider.first]` `locket deploy` MUST NOT change a resource before the checks that can refuse the deployment, except that it makes the missing machine of the log host. Before the first change of a provider it MUST run it as `locket diff` does, so an error that the provider finds itself leaves the resources as they are.
 
 It runs the providers of records before it publishes the configuration: a public host orders the certificate of a new name as soon as it has the configuration, and a certificate authority limits the orders that fail because the name does not resolve. The others run after the hosts have switched, so an outage of GitHub does not prevent a deployment.
 

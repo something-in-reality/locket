@@ -12,6 +12,7 @@ use tokio::process;
 use crate::process::run;
 
 /// The network, the programs, the clock and the randomness of the host.
+#[derive(Clone)]
 pub(crate) struct Internet(reqwest::Client);
 
 impl Internet {

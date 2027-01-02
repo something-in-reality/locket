@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs, mem,
+    fs,
     path::PathBuf,
     process::ExitCode,
     time::Duration,
@@ -109,9 +109,8 @@ pub(crate) async fn apply(shows: bool, deletes: &[String]) -> Result<Locket<impl
     if !shows {
         nix::commit("").await?;
     }
-    for provider in locket.providers.iter_mut().filter(|it| it.makes == Makes::Machines) {
-        provider.run(|_| {}).await?;
-        if !provider.lines.is_empty() {
+    for provider in locket.providers.iter().filter(|it| it.described.makes == Makes::Machines) {
+        if !provider.run(None, None).await?.is_empty() {
             println!(
                 "only the machine of the log host comes before the checks of the configuration"
             );
@@ -136,20 +135,20 @@ impl<L: Log> Locket<L> {
     }
 
     /// Prints what a deployment would change.
-    pub(crate) async fn diff(&mut self) -> Result<()> {
-        let mut providers = mem::take(&mut self.providers);
+    pub(crate) async fn diff(&self) -> Result<()> {
         let checked = async {
             let deployed = self.deployed().await?;
-            let checked = self.check(&deployed).await?;
-            anyhow::Ok((deployed, checked))
+            let (mut hosts, linked) = self.check(&deployed).await?;
+            let named = self.provide_records(&linked).map(Ok);
+            let built = self.build(&mut hosts, &deployed, &linked);
+            let (named, ()) = future::try_join(named, built).await?;
+            anyhow::Ok((deployed, hosts, linked, named))
         };
-        let started = future::join_all(providers.iter_mut().map(Provider::start));
-        let (checked, _) = future::try_join(checked, started.map(Ok)).await?;
-        let (deployed, (mut hosts, linked)) = checked;
-        self.providers = providers;
-        self.make_machines().await?;
-        self.build(&mut hosts, &deployed, &linked).await?;
-        let Linked { declared, mut worlds, records, builders, saves, .. } = linked;
+        let others = [Makes::Machines, Makes::Others].map(|it| self.provide(it, None));
+        let (checked, others) = future::try_join(checked, future::join_all(others).map(Ok)).await?;
+        let (deployed, hosts, linked, named) = checked;
+        let provided: Result<Vec<_>> = others.into_iter().chain([named]).collect();
+        let Linked { declared, mut worlds, builders, saves, .. } = linked;
         for App { component, .. } in deployed.declared.apps.values() {
             if let Some(bytes) = load_into(&self.log, *component, || Ok(Vec::new())).await? {
                 worlds.extend(World::of(&bytes).map(|world| (*component, world)));
@@ -170,92 +169,82 @@ impl<L: Log> Locket<L> {
         for line in &changes {
             println!("{line}");
         }
-        let open = self.provide(&declared, &records, Makes::Records).await?;
-        self.provide(&declared, &records, Makes::Others).await?;
-        let mut provided = self.providers.iter().flat_map(|it| &it.lines);
         let events = self.log.read(&[Saved::key(""), Switched::key("")], None).await.events;
         let behind = diff::behind(old.keys(), &events, deployed.configuration.number);
-        if changes.is_empty()
-            && open.is_none()
-            && behind.is_empty()
-            && provided.all(|line| line.starts_with('!'))
-        {
+        let remains =
+            |lines: &Vec<Vec<String>>| lines.iter().flatten().all(|it| it.starts_with('!'));
+        if changes.is_empty() && behind.is_empty() && provided.as_ref().is_ok_and(remains) {
             println!("no changes");
         }
         for line in behind.into_iter().chain(diff::unsaved(&saves, &events, Timestamp::now())) {
             println!("{line}");
         }
-        open.map_or(Ok(()), Err)
+        provided.map(drop)
     }
 
-    /// Makes the machines of the hosts.
+    /// Runs the providers that make `makes`. Returns what they print.
     // r[provider.failed]
-    async fn make_machines(&mut self) -> Result<()> {
-        let hosts = providers::hosts(&self.log).await;
-        for provider in self.providers.iter_mut().filter(|it| it.makes == Makes::Machines) {
-            provider.run(|known| known.hosts = Some(hosts.clone())).await?;
+    async fn provide(&self, makes: Makes, records: Option<&str>) -> Result<Vec<String>> {
+        let (hosts, mut lines) = (providers::hosts(&self.log).await, Vec::new());
+        for provider in self.providers.iter().filter(|it| it.described.makes == makes) {
+            lines.extend(provider.run(Some(&hosts), records).await?);
         }
-        Ok(())
+        Ok(lines)
     }
 
-    /// Runs the providers that make `makes`. Returns an error with a public host whose address is not
-    /// known, for which no record changes.
+    /// Runs the providers of records, or prints the records if there is none.
     ///
-    /// It prints the records that are known if there is no provider of them, or if some are not known.
+    /// # Errors
+    ///
+    /// Returns an error if the address of a public host is not known. No record changes then, and
+    /// those that are known are printed.
     // r[provider.address]
-    async fn provide(
-        &mut self,
-        declared: &Declared,
-        modules: &[serde_json::Value],
-        makes: Makes,
-    ) -> Result<Option<anyhow::Error>> {
-        let (records, unknown) = providers::records(&self.log, declared, modules).await;
-        let known = unknown.is_empty().then(|| serde_json::json!(records).to_string());
-        let mut providers = self.providers.iter_mut().filter(|it| it.makes == makes).peekable();
-        let open =
-            unknown.first().filter(|_| makes == Makes::Records && providers.peek().is_some());
-        let shown = makes == Makes::Records && (open.is_some() || providers.peek().is_none());
-        for record in records.iter().filter(|_| shown) {
+    async fn provide_records(&self, linked: &Linked) -> Result<Vec<String>> {
+        let (records, unknown) =
+            providers::records(&self.log, &linked.declared, &linked.records).await;
+        let has_provider = self.providers.iter().any(|it| it.described.makes == Makes::Records);
+        if has_provider && unknown.is_empty() {
+            let records = serde_json::json!(records).to_string();
+            return self.provide(Makes::Records, Some(&records)).await;
+        }
+        for record in &records {
             println!("  {}", providers::line(record));
         }
-        for provider in providers {
-            provider.run(|it| it.records.clone_from(&known)).await?;
-        }
-        Ok(open.map(|host| {
-            anyhow!(
+        match unknown.first() {
+            Some(host) if has_provider => bail!(
                 "the public host `{host}` has no IPv4 address yet, so no record changes: try again"
-            )
-        }))
+            ),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Deploys the configuration, and prints the outcome of each host. Fails if one has not switched.
-    pub(crate) async fn deploy(&mut self, deletes: &[String]) -> Result<ExitCode> {
+    pub(crate) async fn deploy(&self, deletes: &[String]) -> Result<ExitCode> {
         let deployed = self.deployed().await?;
         let commit = nix::commit(&deployed.configuration.commit).await?;
         let (mut hosts, linked) = self.check(&deployed).await?;
-        self.make_machines().await?;
+        let mut lines = self.provide(Makes::Machines, None).await?;
         self.build(&mut hosts, &deployed, &linked).await?;
         self.store(&mut hosts, &deployed, &linked).await?;
         // The log has everything, and a host that switches can end its connection.
         self.nix.release();
-        let Linked { declared, records, .. } = &linked;
 
         let number = deployed.configuration.number + 1;
-        let next = Configuration { number, hosts, declared: Encoded::new(declared), commit };
+        let declared = Encoded::new(&linked.declared);
+        let next = Configuration { number, hosts, declared, commit };
         // A public host orders the certificate of a new name as soon as it has the configuration.
-        let named = self.provide(declared, records, Makes::Records).await;
+        let named = self.provide_records(&linked).await;
         let position = self.publish(&next, &linked).await?;
         println!("deployment {number}");
         let succeeded = self.follow(position, &next, &linked, |line| println!("{line}")).await;
-        if named?.is_some()
-            && let Some(error) = self.provide(declared, records, Makes::Records).await?
-        {
-            return Err(error);
-        }
-        self.provide(declared, records, Makes::Others).await?;
-        let lines: Vec<_> = self.providers.iter().flat_map(|it| &it.lines).collect();
+        // A public host that is new has an address by now.
+        lines.extend(match named {
+            Ok(lines) => lines,
+            Err(_) => self.provide_records(&linked).await?,
+        });
+        lines.extend(self.provide(Makes::Others, None).await?);
         for id in deletes {
-            let is_deleted = lines.contains(&&format!("- {id}"));
+            let is_deleted = lines.contains(&format!("- {id}"));
             ensure!(is_deleted, "`{id}` was not deleted: it is declared, or does not exist");
         }
         Ok(u8::from(!succeeded).into())

@@ -38,149 +38,125 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// The same for one that has never answered.
 const UNREACHABLE: Duration = Duration::from_secs(90);
 
-/// A provider, and what it knows of the locket.
+/// A provider of the configuration.
 pub(crate) struct Provider<O> {
-    pub(crate) makes: Makes,
     name: AppName,
-    app: App<Local, Vendor<O>>,
-    log: Local,
-    known: locket_provider::Declared,
-    /// What it has printed.
-    pub(crate) lines: Vec<String>,
-    /// Why it has failed in [`start`](Self::start), and the number of lines that it had printed before.
-    error: Option<(usize, anyhow::Error)>,
+    pub(crate) described: nix::Provider,
+    token: String,
+    /// The ids of the resources that it may delete.
+    deletes: Vec<String>,
+    vendor: Vendor<O>,
 }
 
-impl<O: Outside> Provider<O> {
-    /// Loads a provider, whose token is in the file `accounts/<name>/token.secret`.
-    pub(crate) async fn load(
-        name: AppName,
-        declared: nix::Provider,
-        deletes: Vec<String>,
-        token: &str,
-        outside: Vendor<O>,
-    ) -> Result<Self> {
-        let key = SecretKey::generate();
-        let account = |origin| {
-            let token = [(this(), Encrypted::new(token.as_bytes(), &key))].into();
-            anyhow::Ok(Argument::Account { origin, token })
-        };
-        let arguments = declared.accounts.into_iter().map(|(name, it)| Ok((name, account(it)?)));
-        let arguments = arguments.collect::<Result<_>>()?;
-        let component = fs::read(&declared.component)?;
-        let loaded = load_app(&name, &component, arguments, key, outside);
-        let (log, app) = Box::pin(loaded).await?;
-        let resources = declared.resources.to_string();
-        let known = locket_provider::Declared { resources, deletes, hosts: None, records: None };
-        let (makes, lines) = (declared.makes, Vec::new());
-        Ok(Self { makes, name, app, log, known, lines, error: None })
-    }
-
-    /// Makes the resources the declared ones, as far as what is known permits, after `know` has
-    /// added to it. Prints each change.
+impl<O: Outside + Clone> Provider<O> {
+    // r[provider.first]
+    /// Prints what has to change for the resources to be the declared ones, and then changes it,
+    /// unless the command only prints it. Returns the lines.
+    ///
+    /// `hosts` are those that have ever been connected, if the log answers.
     pub(crate) async fn run(
-        &mut self,
-        know: impl FnOnce(&mut locket_provider::Declared),
-    ) -> Result<()> {
-        if let Some((printed, error)) = self.error.take() {
-            self.lines[printed..].iter().for_each(|line| println!("{line}"));
-            return Err(error);
+        &self,
+        hosts: Option<&[String]>,
+        records: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let (lines, shown) = self.follow(true, hosts, records).await;
+        for line in &lines {
+            println!("{line}");
         }
-        know(&mut self.known);
-        self.follow(true).await
+        shown?;
+        if !self.vendor.shows {
+            self.follow(false, hosts, records).await.1?;
+        }
+        Ok(lines)
     }
 
-    /// Asks for what [`run`](Self::run) needs, as far as it follows from the configuration. Only for a
-    /// provider that prints the changes and makes none.
-    pub(crate) async fn start(&mut self) {
-        let printed = self.lines.len();
-        match self.follow(false).await {
-            Ok(()) => self.lines.truncate(printed),
-            Err(error) => self.error = Some((printed, error)),
-        }
-    }
-
-    /// Follows the provider until it has ended or waits. If it does not print, it leaves an error that
-    /// the provider returns to [`run`](Self::run), which has the same answers.
-    async fn follow(&mut self, prints: bool) -> Result<()> {
-        let Self { name, log, app, known, lines, .. } = self;
-        let mut batch = Batch::after(log.read(&[], None).await.position);
-        batch.publish(&name, Some(known));
-        let mut after = log.append(batch).await?;
-        let follow = async {
-            loop {
-                let states = [Provided::key(&name), Failed::key(&name)];
-                // r[provider.unreachable]
-                let answers = log.read(&[Answer::key(&name)], None).await.events;
-                let limit = if answers.is_empty() { UNREACHABLE } else { PATIENCE };
-                let page = timeout(limit, log.read(&states, Some(after))).await;
-                let page = page.map_err(|_| anyhow!("the vendor does not answer"))?;
-                after = page.position;
-                for event in page.events {
-                    if let Ok(Some(Failed { reason })) = event.decode() {
-                        bail!(reason);
-                    }
-                    let Ok(Some(provided)) = event.decode::<Provided>() else { continue };
-                    for line in provided.lines.into_iter().skip(lines.len()) {
-                        if prints {
-                            println!("{line}");
+    /// Follows the provider until it has ended or waits. Returns its lines and its result.
+    async fn follow(
+        &self,
+        shows: bool,
+        hosts: Option<&[String]>,
+        records: Option<&str>,
+    ) -> (Vec<String>, Result<()>) {
+        let (name, mut lines) = (&self.name, Vec::new());
+        let result = async {
+            let (log, app) = Box::pin(self.load(shows)).await?;
+            let declared = locket_provider::Declared {
+                resources: self.described.resources.to_string(),
+                deletes: self.deletes.clone(),
+                hosts: hosts.map(<[_]>::to_vec),
+                records: records.map(str::to_owned),
+            };
+            let mut batch = Batch::after(log.read(&[], None).await.position);
+            batch.publish(name, Some(&declared));
+            let mut after = log.append(batch).await?;
+            let follow = async {
+                loop {
+                    let states = [Provided::key(name), Failed::key(name)];
+                    // r[provider.unreachable]
+                    let answers = log.read(&[Answer::key(name)], None).await.events;
+                    let limit = if answers.is_empty() { UNREACHABLE } else { PATIENCE };
+                    let page = timeout(limit, log.read(&states, Some(after))).await;
+                    let page = page.map_err(|_| anyhow!("the vendor does not answer"))?;
+                    after = page.position;
+                    for event in page.events {
+                        if let Ok(Some(Failed { reason })) = event.decode() {
+                            bail!(reason);
                         }
-                        lines.push(line);
-                    }
-                    if let Some(reason) = provided.error.filter(|_| prints) {
-                        bail!(reason);
-                    } else if provided.has_ended {
-                        return Ok(());
+                        let Ok(Some(provided)) = event.decode::<Provided>() else { continue };
+                        lines = provided.lines;
+                        if let Some(reason) = provided.error {
+                            bail!(reason);
+                        } else if provided.has_ended {
+                            return Ok(());
+                        }
                     }
                 }
+            };
+            select! {
+                result = follow => result,
+                () = app.run() => Err(anyhow!("it has ended")),
             }
         };
-        let result = select! {
-            result = follow => result,
-            () = app.run() => Err(anyhow!("it has ended")),
-        };
-        result.with_context(|| format!("the provider `{name}`"))
+        let result = result.await.with_context(|| format!("the provider `{name}`"));
+        (lines, result)
     }
-}
 
-/// Returns the name of this process as a host.
-fn this() -> HostName {
-    "locket".parse().expect("this is a valid name")
-}
-
-/// Loads an app in this process, on a log in memory.
-///
-/// `key` decrypts the tokens of its accounts.
-async fn load_app<O: Outside>(
-    name: &AppName,
-    component: &[u8],
-    arguments: BTreeMap<String, Argument>,
-    key: SecretKey,
-    outside: O,
-) -> Result<(Local, App<Local, O>)> {
-    let store = Store::open(storage("memory:///", None)?).await?;
-    let log = store.log(Author::Host(this()));
-    let world = World::of(component).map_err(|error| anyhow!("`{name}`: {error}"))?;
-    let app =
-        core::App { hosts: [this()].into(), component: log.store(component).await?, arguments };
-    let mut batch = Batch::after(log.read(&[], None).await.position);
-    let apps = [(name.clone(), app.clone())].into();
-    begin(&log, &mut batch, &apps, &[(app.component, world)].into()).await;
-    let declared = Encoded::new(&Declared { apps, ..Declared::default() });
-    let next =
-        core::Configuration { number: 1, hosts: BTreeMap::new(), declared, commit: String::new() };
-    batch.publish("", Some(&Signed::new(&next, &key)));
-    store.log(Author::Locket).append(batch).await?;
-    let next = log.read(&[Signed::<core::Configuration>::key("")], None).await.events;
-    let runtime = Runtime::new(this(), key, log.clone(), outside);
-    let app = runtime.load(name.clone(), &app, &next[0]).await;
-    Ok((log, app.map_err(|error| anyhow!("`{name}`: {error:#}"))?))
+    /// Loads the component as an app of this process, on a log in memory.
+    async fn load(&self, shows: bool) -> Result<(Local, App<Local, Vendor<O>>)> {
+        let Self { name, described: nix::Provider { component, accounts, .. }, token, .. } = self;
+        let (key, this) = (SecretKey::generate(), "locket".parse::<HostName>()?);
+        let account = |origin: &String| {
+            let token = [(this.clone(), Encrypted::new(token.as_bytes(), &key))].into();
+            Argument::Account { origin: origin.clone(), token }
+        };
+        let arguments = accounts.iter().map(|(name, it)| (name.clone(), account(it))).collect();
+        let store = Store::open(storage("memory:///", None)?).await?;
+        let log = store.log(Author::Host(this.clone()));
+        let component = fs::read(component)?;
+        let world = World::of(&component).map_err(|error| anyhow!("{error}"))?;
+        let component = log.store(&component[..]).await?;
+        let app = core::App { hosts: [this.clone()].into(), component, arguments };
+        let mut batch = Batch::after(log.read(&[], None).await.position);
+        let apps = [(name.clone(), app.clone())].into();
+        begin(&log, &mut batch, &apps, &[(component, world)].into()).await;
+        let declared = Encoded::new(&Declared { apps, ..Declared::default() });
+        let (hosts, commit) = (BTreeMap::new(), String::new());
+        let next = core::Configuration { number: 1, hosts, declared, commit };
+        batch.publish("", Some(&Signed::new(&next, &key)));
+        store.log(Author::Locket).append(batch).await?;
+        let next = log.read(&[Signed::<core::Configuration>::key("")], None).await.events;
+        let vendor = Vendor { shows, ..self.vendor.clone() };
+        let runtime = Runtime::new(this, key, log.clone(), vendor);
+        let app = runtime.load(name.clone(), &app, &next[0]).await;
+        Ok((log, app.map_err(|error| anyhow!("{error:#}"))?))
+    }
 }
 
 /// The network of a provider.
+#[derive(Clone)]
 pub(crate) struct Vendor<O> {
     outside: O,
-    /// Whether a request that changes something is printed and not sent.
+    /// Whether a request that changes something is answered here and not sent.
     shows: bool,
     /// The credentials of the hosts by the texts that a request has in place of them.
     credentials: BTreeMap<String, String>,
@@ -248,15 +224,15 @@ pub(crate) async fn load(
     deletes: &[String],
 ) -> Result<Vec<Provider<Internet>>> {
     let mut providers = Vec::new();
-    for (name, declared) in all {
+    for (name, described) in all {
         let file = format!("accounts/{name}/token.secret");
         let secret = String::from_utf8(key::unseal(Path::new(&file), &file, key)?)?;
         // Another provider does not make a machine, and could send a credential to its vendor.
-        let makes_machines = declared.makes == Makes::Machines;
+        let makes_machines = described.makes == Makes::Machines;
         let credentials = if makes_machines { credentials(of, key)? } else { BTreeMap::new() };
         let vendor = Vendor { outside: Internet::new()?, shows, credentials };
-        let token = token(secret).await?;
-        providers.push(Provider::load(name, declared, deletes.to_vec(), &token, vendor).await?);
+        let (token, deletes) = (token(secret).await?, deletes.to_vec());
+        providers.push(Provider { name, described, token, deletes, vendor });
     }
     Ok(providers)
 }

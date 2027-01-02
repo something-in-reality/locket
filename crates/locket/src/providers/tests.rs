@@ -13,15 +13,15 @@ use std::{
 use anyhow::{Result, anyhow};
 use http_body_util::{BodyExt as _, Full};
 use locket_core::{
-    Address, Author, Batch, Connected, Declared, Key, Log, Outcome, Route, Switched, Target,
-    load_into,
+    Address, Author, Batch, Connected, Declared, Key, Log, Outcome, Record as _, Route, Switched,
+    Target, load_into,
 };
 use locket_log::{Store, storage};
-use locket_provider::run;
+use locket_provider::{Provided, run};
 use locket_runtime::{Body, Outside as _};
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use serde_json::{Value, json};
-use tokio::{runtime::Builder, time::Instant};
+use tokio::{runtime::Builder, select, time::Instant};
 
 use self::vendors::{Server, TOKEN};
 use super::{PATIENCE, Provider, UNREACHABLE, Vendor, hosts, line, records};
@@ -91,7 +91,7 @@ impl Run {
         Self { deletes: vec![id.to_owned()], ..self.clone() }
     }
 
-    async fn load(&self, server: &Server, shows: bool) -> Provider<Server> {
+    fn provider(&self, server: &Server, shows: bool) -> Provider<Server> {
         let accounts = match self.vendor {
             "cloudflare" => &[("api", "https://api.cloudflare.com")][..],
             "github" => &[("api", "https://api.github.com")],
@@ -103,34 +103,37 @@ impl Run {
         };
         let accounts = accounts.iter().map(|(name, it)| ((*name).to_owned(), (*it).to_owned()));
         let index = VENDORS.iter().position(|it| *it == self.vendor).unwrap();
-        let declared = nix::Provider {
+        let described = nix::Provider {
             component: COMPONENTS[index].clone(),
             derivation: PathBuf::new(),
             accounts: accounts.collect(),
             makes: Makes::Others,
             resources: self.resources.clone(),
         };
-        let outside = vendor(server, shows);
         let (name, deletes) = (self.vendor.parse().unwrap(), self.deletes.clone());
-        Provider::load(name, declared, deletes, TOKEN, outside).await.unwrap()
+        let (token, vendor) = (TOKEN.to_owned(), vendor(server, shows));
+        Provider { name, described, token, deletes, vendor }
     }
 
-    /// Runs the provider as a command does, and returns what it prints and its result.
+    /// Runs the provider as a command does, and returns what it prints and its result. The lines of a
+    /// deployment that fails are those of `locket diff`.
     async fn run(&self, server: &Server, shows: bool) -> (Vec<String>, Result<()>) {
         if self.is_native {
-            return self.run_native(&vendor(server, shows)).await;
+            let (lines, result) = self.run_native(&vendor(server, true)).await;
+            if shows || result.is_err() {
+                return (lines, result);
+            }
+            return (lines, self.run_native(&vendor(server, false)).await.1);
         }
-        let mut provider = self.load(server, shows).await;
+        let (provider, records) = (self.provider(server, shows), self.records.to_string());
+        let (hosts, records) = (Some(&*self.hosts), Some(&*records));
         if shows {
-            provider.start().await;
+            return provider.follow(true, hosts, records).await;
         }
-        let result = async {
-            provider.run(|_| {}).await?;
-            provider.run(|it| it.hosts = Some(self.hosts.clone())).await?;
-            provider.run(|it| it.records = Some(self.records.to_string())).await
-        };
-        let result = result.await;
-        (provider.lines, result)
+        match provider.run(hosts, records).await {
+            Ok(lines) => (lines, Ok(())),
+            Err(error) => (Vec::new(), Err(error)),
+        }
     }
 
     async fn run_native(&self, vendor: &Vendor<Server>) -> (Vec<String>, Result<()>) {
@@ -228,10 +231,9 @@ impl Run {
     async fn error(&self, server: &Server) -> String {
         let before = server.state();
         let (diff, shown) = self.run(server, true).await;
-        let (lines, error) = self.run(server, false).await;
+        let (_, error) = self.run(server, false).await;
         let [shown, error] = [shown, error].map(|it| it.unwrap_err().root_cause().to_string());
-        assert_eq!((&lines, &error), (&diff, &shown));
-        assert!(lines.iter().all(|line| line.starts_with('!')), "{lines:#?}");
+        assert_eq!(error, shown, "{diff:#?}");
         assert_eq!(server.state(), before);
         error
     }
@@ -717,13 +719,13 @@ async fn a_zone_is_read_when_the_records_are_known() {
     let server = Server::default();
     server.zone("example.org", &[]);
     let run = Run::new("cloudflare", json!({ "zones": { "example.org": {} } }));
-    let mut provider = run.load(&server, false).await;
-    provider.run(|_| {}).await.unwrap();
+    let provider = run.provider(&server, false);
+    assert_eq!(provider.run(Some(&[]), None).await.unwrap(), [""; 0]);
     // The hosts switch, and somebody else makes the record.
     let record = a("www.example.org", "203.0.113.1");
     server.insert_record("example.org", &record);
-    provider.run(|it| it.records = Some(json!([record]).to_string())).await.unwrap();
-    assert_eq!(provider.lines, [format!("+ record/{MARK}")]);
+    let lines = provider.run(Some(&[]), Some(&json!([record]).to_string())).await.unwrap();
+    assert_eq!(lines, [format!("+ record/{MARK}")]);
 }
 
 // r[provider.renamed]
@@ -864,20 +866,19 @@ async fn the_machine_of_the_log_host_does_not_need_the_log() {
     let (server, zone) = (Server::default(), "us-central1-a");
     let mut resources = project(zone, "small", 20, &["server", "web"]);
     resources["buckets"] = json!({ "photos": {} });
-    let mut provider = Run::new("google-cloud", resources.clone()).load(&server, false).await;
-    provider.run(|_| {}).await.unwrap();
-    assert!(provider.lines.last().unwrap().starts_with("+ machine/server "));
-    let first = provider.lines.len();
-    provider.run(|it| it.hosts = Some(Vec::new())).await.unwrap();
-    assert_eq!(provider.lines[first], "+ bucket/photos");
-    assert!(provider.lines.last().unwrap().starts_with("+ machine/web "));
+    let provider = Run::new("google-cloud", resources.clone()).provider(&server, false);
+    let lines = provider.run(None, None).await.unwrap();
+    assert!(lines.last().unwrap().starts_with("+ machine/server "));
+    let lines = provider.run(Some(&[]), None).await.unwrap();
+    assert_eq!(lines[0], "+ bucket/photos");
+    assert!(lines.last().unwrap().starts_with("+ machine/web "));
 
     // The machine exists, so nothing changes before the log answers.
     resources["machines"]["server"]["disk"] = 30.into();
     let before = server.state();
-    let mut provider = Run::new("google-cloud", resources).load(&server, false).await;
-    provider.run(|_| {}).await.unwrap();
-    assert_eq!((provider.lines.len(), server.state()), (0, before));
+    let provider = Run::new("google-cloud", resources).provider(&server, false);
+    assert_eq!(provider.run(None, None).await.unwrap(), [""; 0]);
+    assert_eq!(server.state(), before);
 }
 
 // r[provider.data] r[provider.repeat]
@@ -941,19 +942,40 @@ async fn a_machine_can_have_another_name_than_its_host() {
 async fn the_log_of_a_provider_contains_no_secret() {
     let server = Server::default();
     let resources = project("us-central1-a", "small", 20, &["server"]);
-    let mut provider = Run::new("google-cloud", resources).load(&server, false).await;
-    provider.run(|it| it.hosts = Some(Vec::new())).await.unwrap();
-    provider.run(|_| {}).await.unwrap();
+    let provider = Run::new("google-cloud", resources).provider(&server, false);
+    let (log, app) = provider.load(false).await.unwrap();
+    let resources = provider.described.resources.to_string();
+    let hosts = Some(Vec::new());
+    let declared =
+        locket_provider::Declared { resources, deletes: Vec::new(), hosts, records: None };
+    let mut batch = Batch::after(log.read(&[], None).await.position);
+    batch.publish("google-cloud", Some(&declared));
+    let mut after = log.append(batch).await.unwrap();
+    let ended = async {
+        loop {
+            let page = log.read(&[Provided::key("google-cloud")], Some(after)).await;
+            after = page.position;
+            let mut states = page.events.iter().map(|it| it.decode::<Provided>().unwrap());
+            if let Some(it) = states.find_map(|it| it.filter(|it| it.has_ended)) {
+                break it.error;
+            }
+        }
+    };
+    let error = select! {
+        error = ended => error,
+        () = app.run() => panic!("the app has ended"),
+    };
+    assert_eq!(error, None);
     let is_free = |text: &[u8]| {
         let has = |secret: &str| text.windows(secret.len()).any(|it| it == secret.as_bytes());
         !has(TOKEN) && !has(CREDENTIAL)
     };
     let mut bodies = 0;
-    for event in provider.log.read(&[Key::ALL], Some(0.into())).await.events {
+    for event in log.read(&[Key::ALL], Some(0.into())).await.events {
         let Some(value) = event.value else { continue };
         assert!(is_free(value.bytes()));
         for digest in value.blobs() {
-            let blob = load_into(&provider.log, *digest, || Ok(Vec::new())).await;
+            let blob = load_into(&log, *digest, || Ok(Vec::new())).await;
             assert!(is_free(&blob.unwrap().unwrap()));
             bodies += 1;
         }
@@ -1203,7 +1225,6 @@ async fn converge(vendor: &'static str, is_native: bool, random: &mut StdRng) {
         let (lines, result) = new.run(&server, true).await;
         assert_eq!(server.state(), state);
         let Err(error) = result else { break lines };
-        assert!(lines.iter().all(|line| line.starts_with('!')), "{lines:#?}");
         // A record that has to go first is named.
         let error = error.root_cause().to_string();
         new.deletes.push(error.rsplit('\'').nth(1).expect(&error).to_owned());
