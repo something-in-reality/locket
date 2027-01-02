@@ -189,30 +189,24 @@ mod tests {
                     String::new()
                 }
                 ("tail", _) => "a step has failed".into(),
+                ("nix-store", ["--check-validity", "--print-invalid", path]) => {
+                    if world.store.contains(*path) { String::new() } else { (*path).into() }
+                }
+                ("nix-store", ["--realise", paths @ ..]) => {
+                    world.store.extend(paths.iter().map(ToString::to_string));
+                    String::new()
+                }
+                ("mkdir", _) => String::new(),
+                ("nix-env", ["--profile", _, "--set", path]) => {
+                    (*path).clone_into(&mut world.profile);
+                    String::new()
+                }
                 _ => panic!("{program} {arguments:?}"),
             })
         }
 
-        async fn has(&self, path: &Path) -> Result<bool> {
-            sleep(Duration::from_millis(100)).await;
-            Ok(self.world().store.contains(&*path.to_string_lossy()))
-        }
-
-        async fn realise(&self, paths: &[PathBuf]) -> Result<()> {
-            sleep(Duration::from_millis(100)).await;
-            let paths = paths.iter().map(|path| path.to_string_lossy().into_owned());
-            self.world().store.extend(paths);
-            Ok(())
-        }
-
         async fn import(&self, _: impl AsyncRead) -> Result<()> {
             unreachable!("the caches have each system")
-        }
-
-        async fn set_profile(&self, _: &str, path: &str) -> Result<()> {
-            sleep(Duration::from_millis(100)).await;
-            path.clone_into(&mut self.world().profile);
-            Ok(())
         }
 
         async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {

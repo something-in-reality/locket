@@ -3,7 +3,9 @@
 //! [`switch`] publishes what the machine is, performs the step that the app `switch` publishes in
 //! return, and begins again. An interruption at any point is therefore a state like any other.
 
-use std::{collections::BTreeMap, future::pending, path::Path, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap, future::pending, iter, path::Path, path::PathBuf, time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use locket_core::{
@@ -77,7 +79,7 @@ async fn observe(machine: &impl Machine, key: &SecretKey, system: &System) -> (E
     }
     let stored = machine.read(&secrets(wanted)).await.ok().flatten();
     let is_copied = stored == serde_json::to_vec(&system.secrets).ok()
-        && logged(machine.has(&system.path).await) == Some(true);
+        && logged(has(machine, wanted).await) == Some(true);
     // The entry of a system that is booting has no attempt left until the boot has succeeded.
     let has_failed = entries.iter().any(|entry| entry["triesLeft"] == 0);
     let entry = if has_failed && !is_target(machine, BOOTED, wanted).await {
@@ -115,6 +117,19 @@ async fn is_target(machine: &impl Machine, link: &str, path: &str) -> bool {
 /// Returns the path to which a link leads.
 async fn target(machine: &impl Machine, link: &str) -> Result<String> {
     machine.run("readlink", &["--canonicalize-missing", link]).await
+}
+
+/// Returns whether the store has a path and its closure.
+async fn has(machine: &impl Machine, path: &str) -> Result<bool> {
+    let check = ["--check-validity", "--print-invalid", path];
+    Ok(machine.run("nix-store", &check).await?.is_empty())
+}
+
+/// Lets a profile lead to a path. The store keeps the paths of its generations.
+async fn set_profile(machine: &impl Machine, profile: &str, path: &str) -> Result<()> {
+    let (directory, _) = profile.rsplit_once('/').unwrap_or_default();
+    machine.run("mkdir", &["-p", directory]).await?;
+    machine.run("nix-env", &["--profile", profile, "--set", path]).await.map(drop)
 }
 
 /// Returns the boot entries of `system`. On macOS, its profile is one that has started.
@@ -250,14 +265,14 @@ pub(crate) async fn set_next_boot(
     activate: &str,
 ) -> Result<()> {
     if machine.is_mac() {
-        return machine.set_profile(PROFILE, wanted).await;
+        return set_profile(machine, PROFILE, wanted).await;
     }
     let booted = target(machine, BOOTED).await?;
     let has_booted = has_booted(machine, &booted).await;
     if has_booted {
-        machine.set_profile(KEPT, &booted).await?;
+        set_profile(machine, KEPT, &booted).await?;
     }
-    machine.set_profile(PROFILE, wanted).await?;
+    set_profile(machine, PROFILE, wanted).await?;
     // The installer of the boot loader fails if an interrupted run has left it.
     let esp = machine.run("bootctl", &["--print-esp-path"]).await?;
     machine.run("rm", &["--force", &format!("{esp}/loader/loader.tmp")]).await?;
@@ -330,7 +345,7 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
         if let Ok(Some(_)) = machine.read(Path::new(CONNECTED)).await {
             settled = Instant::now();
             if is_booted {
-                logged(machine.set_profile(KEPT, &system).await);
+                logged(set_profile(machine, KEPT, &system).await);
             }
         } else if settled.elapsed() < limit || is_used(machine).await {
             continue;
@@ -346,12 +361,15 @@ pub(crate) async fn watch(machine: &impl Machine, limit: Duration) -> Result<()>
 
 /// Copies the secrets and the store paths of `system` to this host.
 async fn copy(machine: &impl Machine, system: &System, log: &impl Log) -> Result<()> {
-    let secrets = secrets(&system.path.to_string_lossy());
-    machine.write(&secrets, &serde_json::to_vec(&system.secrets)?, None).await?;
-    if machine.has(&system.path).await? {
+    let wanted = &*system.path.to_string_lossy();
+    machine.write(&secrets(wanted), &serde_json::to_vec(&system.secrets)?, None).await?;
+    if has(machine, wanted).await? {
         return Ok(());
     }
-    machine.realise(&system.cached).await?;
+    // Nix copies them and their closures from the public caches.
+    let cached = system.cached.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>();
+    let realise = iter::once("--realise").chain(cached.iter().map(AsRef::as_ref));
+    machine.run("nix-store", &realise.collect::<Vec<_>>()).await?;
     for Archive { path, contents } in &system.archives {
         let missing = || format!("the log has no archive of `{}`", path.display());
         // Nix keeps what it has imported before its input fails, so the archive is loaded first.
@@ -498,19 +516,7 @@ mod tests {
             Ok(lines.collect::<Vec<_>>().join("\n"))
         }
 
-        async fn has(&self, _: &Path) -> Result<bool> {
-            unreachable!()
-        }
-
-        async fn realise(&self, _: &[PathBuf]) -> Result<()> {
-            unreachable!()
-        }
-
         async fn import(&self, _: impl AsyncRead) -> Result<()> {
-            unreachable!()
-        }
-
-        async fn set_profile(&self, _: &str, _: &str) -> Result<()> {
             unreachable!()
         }
 

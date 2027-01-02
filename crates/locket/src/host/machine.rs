@@ -4,7 +4,7 @@ use std::{
     fs::Permissions,
     io,
     os::unix::fs::{PermissionsExt, chown},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::Result;
@@ -25,17 +25,8 @@ pub(crate) trait Machine {
     /// Runs a program to its end, and returns its output. The error is what it has printed.
     async fn run(&self, program: &str, arguments: &[&str]) -> Result<String>;
 
-    /// Returns whether the store has a path and its closure.
-    async fn has(&self, path: &Path) -> Result<bool>;
-
-    /// Copies paths and their closures from the public caches to the store.
-    async fn realise(&self, paths: &[PathBuf]) -> Result<()>;
-
     /// Adds the path of an archive to the store.
     async fn import(&self, archive: impl AsyncRead) -> Result<()>;
-
-    /// Lets a profile lead to a path. The store keeps the paths of its generations.
-    async fn set_profile(&self, profile: &str, path: &str) -> Result<()>;
 
     /// Returns the contents of a file, or `None` if it does not exist.
     async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
@@ -66,24 +57,8 @@ impl Machine for Native {
         output(Command::new(program).args(arguments), empty()).await
     }
 
-    async fn has(&self, path: &Path) -> Result<bool> {
-        let check = ["--check-validity", "--print-invalid"];
-        let invalid = output(Command::new("nix-store").args(check).arg(path), empty()).await?;
-        Ok(invalid.is_empty())
-    }
-
-    async fn realise(&self, paths: &[PathBuf]) -> Result<()> {
-        let mut realise = Command::new("nix-store");
-        output(realise.arg("--realise").args(paths), empty()).await.map(drop)
-    }
-
     async fn import(&self, archive: impl AsyncRead) -> Result<()> {
         output(Command::new("nix-store").arg("--import"), archive).await.map(drop)
-    }
-
-    async fn set_profile(&self, profile: &str, path: &str) -> Result<()> {
-        fs::create_dir_all(Path::new(profile).parent().unwrap_or(Path::new("/"))).await?;
-        self.run("nix-env", &["--profile", profile, "--set", path]).await.map(drop)
     }
 
     async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {

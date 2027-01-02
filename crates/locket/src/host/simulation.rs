@@ -579,6 +579,21 @@ impl Machine for Simulated {
                 self.world().entries.get_mut(&id).expect("an entry").left = None;
                 Ok(String::new())
             }
+            ("nix-store", ["--check-validity", "--print-invalid", path]) => {
+                let is_valid = self.world().store.contains(*path);
+                Ok(if is_valid { String::new() } else { (*path).into() })
+            }
+            ("nix-store", ["--realise", ..]) => {
+                anyhow::ensure!(self.world().is_online(), "the cache is unavailable");
+                Ok(String::new())
+            }
+            ("mkdir", _) => Ok(String::new()),
+            ("nix-env", ["--profile", profile, "--set", path]) => {
+                let mut world = self.world();
+                anyhow::ensure!(world.store.contains(*path), "it is not valid");
+                world.set_profile(profile.contains("/system-profiles/"), path);
+                Ok(String::new())
+            }
             ("find", ["/run/secrets", ..]) => Ok(self.world().print_secrets()),
             ("bootctl", ["--print-esp-path"]) => Ok("/boot".into()),
             ("rm", ["--force", "/boot/loader/loader.tmp"]) => {
@@ -646,17 +661,6 @@ impl Machine for Simulated {
         }
     }
 
-    async fn has(&self, path: &Path) -> Result<bool> {
-        self.call(format!("has {}", path.display())).await;
-        Ok(self.world().store.contains(&*path.to_string_lossy()))
-    }
-
-    async fn realise(&self, _: &[PathBuf]) -> Result<()> {
-        self.call("realise".into()).await;
-        anyhow::ensure!(self.world().is_online(), "the cache is unavailable");
-        Ok(())
-    }
-
     async fn import(&self, archive: impl AsyncRead) -> Result<()> {
         self.call("import".into()).await;
         let mut path = String::new();
@@ -664,14 +668,6 @@ impl Machine for Simulated {
         let read = Box::pin(archive).read_to_string(&mut path).await;
         read.expect("the archive is complete");
         self.world().store.insert(path);
-        Ok(())
-    }
-
-    async fn set_profile(&self, profile: &str, path: &str) -> Result<()> {
-        self.call(format!("set {profile} {path}")).await;
-        let mut world = self.world();
-        anyhow::ensure!(world.store.contains(path), "it is not valid");
-        world.set_profile(profile.contains("/system-profiles/"), path);
         Ok(())
     }
 
