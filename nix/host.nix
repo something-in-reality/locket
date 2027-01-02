@@ -64,23 +64,6 @@ in
         )
       );
     };
-
-    # Only root reads the EFI partition, which has the credential.
-    fileSystems = lib.mkOption {
-      type = lib.types.attrsOf (
-        lib.types.submodule (
-          { name, ... }:
-          {
-            config.options = lib.mkIf (name == esp) (
-              lib.mkAfter [
-                "fmask=0077"
-                "dmask=0077"
-              ]
-            );
-          }
-        )
-      );
-    };
   };
 
   config = {
@@ -92,7 +75,7 @@ in
       {
         # `systemd-bless-boot` finds no other.
         assertion =
-          config.fileSystems ? ${esp}
+          config.fileSystems.${esp}.device or null != null
           && lib.elem esp [
             "/boot"
             "/boot/efi"
@@ -203,6 +186,11 @@ in
     environment.systemPackages = [ package ];
     nix.extraOptions = "extra-experimental-features = nix-command flakes";
 
+    # Only root reads the EFI partition, which has the credential.
+    fileSystems.${esp}.options = lib.mkAfter [
+      "fmask=0077"
+      "dmask=0077"
+    ];
     # A host remains reachable without one of its file systems, and `missing-file-systems` fails.
     systemd.enableEmergencyMode = lib.mkDefault false;
     # Removes the last secret, as `locket-secrets` does the others.
