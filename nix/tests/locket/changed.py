@@ -95,7 +95,8 @@ with subtest("no DNS record changes while the address of a public host is unknow
     for platform, described in outputs["legacyPackages"].items():
         described["providers"] = others["legacyPackages"][platform]["providers"]
     workstation.succeed(f"cat > ~/locket/example/outputs.json <<'EOF'\n{json.dumps(outputs)}\nEOF")
-    workstation.succeed("cd ~/locket/example && printf token | locket secret seal cloudflare.secret")
+    token = "accounts/cloudflare/token.secret"
+    workstation.succeed(f"cd ~/locket/example && mkdir -p accounts/cloudflare && printf token | locket secret seal {token}")
     # The boot ends after 90 s without a connection, and `print_network` needs some of them.
     error = workstation.fail("cd ~/locket/example && locket diff 2>&1", timeout=dt.timedelta(seconds=45))
     if "example.org" not in error:
@@ -166,7 +167,7 @@ with subtest("a switch that ended before it had started all units is done again 
     before = server.succeed("readlink -f /run/current-system").strip()
     interrupt = f"while test /run/current-system -ef {before}; do :; done; systemctl kill --signal=KILL locket-switch"
     server.succeed(f"systemd-run --unit=interrupt --setenv=PATH sh -c '{interrupt}'")
-    workstation.succeed("rm ~/locket/example/cloudflare.secret")
+    workstation.succeed("rm -r ~/locket/example/accounts")
     commit("example")
     workstation.succeed("cd ~/locket/example && (locket deploy > ~/output 2>&1 &)")
     wait_for("switched@1/server .*number: 3, outcome: failed")

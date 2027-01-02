@@ -105,33 +105,30 @@ let
     name:
     (builtins.tryEval (lib.isString (runs name).systemd.services."systemd-vmspawn@${name}".preStart))
     .success;
-  # Whether `locket deploy` accepts hosts with these modules, these machines of Google Cloud, and the zones for whose
-  # provider there is a token.
+  # Whether `locket deploy` accepts hosts with these modules and these machines of Google Cloud, and the accounts of a
+  # directory.
   accepts =
     {
       hosts,
       machines ? [ ],
-      cloudflare ? {
-        zones = { };
-      },
+      directory ? "configuration",
     }:
     (builtins.tryEval (
       lib.isAttrs
         (self.lib.mkFlake
           {
             inputs = {
-              self.outPath = "${self}/nix/tests/configuration";
+              self.outPath = "${self}/nix/tests/${directory}";
               locket = self;
             };
           }
           {
-            inherit cloudflare;
             log = {
               hosts = [ "server" ];
               storage = "file:///var/lib/locket/log";
             };
             hosts = lib.mapAttrs (_: modules: { inherit platform modules; }) hosts;
-            google-cloud.machines = lib.genAttrs machines (_: { });
+            providers.google-cloud.resources.machines = lib.genAttrs machines (_: { });
           }
         ).legacyPackages.${platform}.providers
     )).success;
@@ -284,12 +281,23 @@ let
       };
       expected = false;
     };
+    testProvider = {
+      expr = (value hosts "providers" "github").resources;
+      expected.repositories."alice/notes".description = "Notes";
+    };
     # r[provider.token]
-    testTokenWithoutResources = {
+    testTokenWithoutDeclaration = {
       expr = accepts {
         hosts.server = [ ];
-        cloudflare = { };
+        directory = "configuration/token";
       };
+      expected = false;
+    };
+    testUnknownVendor = {
+      expr =
+        (builtins.tryEval (
+          builtins.toJSON (example { } { providers.none.resources = { }; }).locket.providers
+        )).success;
       expected = false;
     };
     # A crash of the host leaves no disk whose contents were not written.

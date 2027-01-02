@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 locket_provider::component!(crate::provide, api);
 
-/// The declared zones, as `cloudflare` in the configuration has them.
+/// The declared zones, as `accounts/cloudflare` has them.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Declared {

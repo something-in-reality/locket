@@ -79,33 +79,5 @@ in
         )
       );
     };
-
-    providers = mkOption {
-      description = "What makes resources at vendors, by name. The component of a provider is that of the flake input with its name, and `<name>.secret` is its token.";
-      default = { };
-      type = types.attrsOf (
-        types.submodule {
-          options = {
-            accounts = mkOption {
-              description = "The origins that receive the token, by the names of the component's accounts.";
-              type = types.attrsOf types.str;
-            };
-            makes = mkOption {
-              description = "`machines` are made before the log is opened, `records` before the hosts have the configuration, and `others` after them.";
-              type = types.enum [
-                "machines"
-                "records"
-                "others"
-              ];
-              default = "others";
-            };
-            resources = mkOption {
-              description = "What the provider is given as the declared state.";
-              type = types.json;
-            };
-          };
-        }
-      );
-    };
   };
 }

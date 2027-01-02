@@ -51,7 +51,7 @@ pub(crate) struct Provider<O> {
 }
 
 impl<O: Outside> Provider<O> {
-    /// Loads a provider, whose token is in the file `<name>.secret`.
+    /// Loads a provider, whose token is in the file `accounts/<name>/token.secret`.
     pub(crate) async fn load(
         name: AppName,
         declared: nix::Provider,
@@ -248,7 +248,7 @@ pub(crate) async fn load(
 ) -> Result<Vec<Provider<Internet>>> {
     let mut providers = Vec::new();
     for (name, declared) in all {
-        let file = format!("{name}.secret");
+        let file = format!("accounts/{name}/token.secret");
         let secret = String::from_utf8(key::unseal(Path::new(&file), &file, key)?)?;
         // Another provider does not make a machine, and could send a credential to its vendor.
         let makes_machines = declared.makes == Makes::Machines;

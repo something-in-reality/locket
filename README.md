@@ -90,15 +90,17 @@ from it. [`rfcs/0004-state.md`](rfcs/0004-state.md) describes this, and how to r
 - `locket secret read modules/mail/admin.secret` prints a secret.
 
 ## Accounts
-Settings at Cloudflare, GitHub and Google Cloud are declared in `flake.nix` too, with the names and values of the vendor:
+Settings at Cloudflare, GitHub and Google Cloud are declared in `accounts/cloudflare`, `accounts/github` and
+`accounts/google-cloud`, each in a `default.nix` with the names and values of the vendor:
 
 ```nix
-cloudflare.zones."example.org".settings.min_tls_version = "1.2";
-github.repositories."alice/notes".description = "Notes";
+# accounts/github/default.nix
+{ repositories."alice/notes".description = "Notes"; }
 ```
 
-1. Seal a token of the vendor: `locket secret seal cloudflare.secret`, `github.secret` or `google-cloud.secret`.
-2. Declare the zone, the repository or the project. `locket diff` prints each change that `locket deploy` would make there.
+1. Declare the zone, the repository or the project in the file of the vendor, and run `git add` for it.
+2. Seal a token of the vendor beside it: `locket secret seal accounts/github/token.secret`. `locket diff` prints each change that
+   `locket deploy` would make there.
 3. A line with `!` exists and is not declared. Add it to the configuration, or delete it: `locket deploy --delete repository/alice/old`.
    For a record, the name has its type and value too, as in the line.
 

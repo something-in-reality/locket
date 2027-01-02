@@ -657,7 +657,7 @@ async fn everything_is_checked_before_the_first_change() {
     for (repository, error) in [
         ("alice/old", "`repository/alice/old` is archived"),
         ("alice/first", "`repository/alice/first` has now the name `alice/second`"),
-        ("carol/notes", "`carol` is neither in `github.organizations` nor the user of the token"),
+        ("carol/notes", "`carol` is neither in `organizations` nor the user of the token"),
     ] {
         let resources = json!({ "organizations": { "lab": lab.clone() },
             "repositories": { "alice/new": {}, repository: { "private": true } } });

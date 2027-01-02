@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 locket_provider::component!(crate::provide, compute, iam, storage);
 
-/// The declared state of a project, as `google-cloud` in the configuration has it.
+/// The declared state of a project, as `accounts/google-cloud` has it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
