@@ -230,6 +230,13 @@ pkgs.testers.runNixOSTest {
         laptop.wait_until_succeeds(f"cat ~alice/output >&2; grep 'deployment {number}' ~alice/output", timeout=long)
 
 
+    def is_built_by_server(system):
+        """Checks that `server` has built a system, and `laptop` has not. A collection keeps the logs of the builds."""
+        log = f"ls /nix/var/log/nix/drvs/*/*-{system}.drv*"
+        server.succeed(log)
+        laptop.fail(log)
+
+
     def files():
         """Returns the names of the files of the log."""
         return set(server.succeed("ls /var/lib/locket/log/log").split())
@@ -262,12 +269,12 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a new host builds its own system"):
         deploy(1)
-        server.succeed("ls /nix/store | grep built-server$")
+        is_built_by_server("built-server")
 
     with subtest("a connected host builds the system of another one, which receives it by the log"):
         alice("cp -f ${second} description")
         deploy(2)
-        server.succeed("ls /nix/store | grep built-laptop$")
+        is_built_by_server("built-laptop")
         laptop.wait_until_succeeds("ls /nix/store | grep built-laptop$", timeout=long)
         laptop.fail("ls /nix/store | grep built-server$")
 
@@ -299,7 +306,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("names what is not saved"):
         diff = alice("locket diff")
-        assert "! server       has not switched yet\n! laptop       never saved\n! laptop/mirror never saved\n" in diff, diff
+        # The machines have no EFI, so the boot loader refuses each switch.
+        assert "! server       failed to switch: " in diff, diff
+        assert "! laptop       never saved\n! laptop/mirror never saved\n" in diff, diff
         laptop.succeed("echo 1 > /home/alice/notes")
         laptop.succeed("systemctl start restic-backups-state", timeout=long)
         laptop.succeed("systemctl start mirror", timeout=long)
