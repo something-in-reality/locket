@@ -59,10 +59,12 @@ in
 
   config = {
     launchd.daemons.locket = {
+      # Each of 1,024 visitors has up to two open files. `SoftResourceLimits` would also limit the whole system.
       script = ''
         exec >> /var/log/locket.log 2>&1
         /usr/bin/install -d -m 0700 /run/locket /var/lib/locket
         ${secrets config.system.profile}
+        ulimit -Sn 8192
         exec ${daemon}
       '';
       environment.CREDENTIALS_DIRECTORY = credential;

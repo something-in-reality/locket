@@ -41,8 +41,13 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream},
     net::{TcpListener, TcpSocket, TcpStream},
     process::{Child, Command},
-    sync::mpsc::{UnboundedReceiver, unbounded_channel},
-    time::{Instant, sleep, timeout},
+    runtime,
+    sync::{
+        mpsc::{UnboundedReceiver, unbounded_channel},
+        oneshot,
+    },
+    task::spawn_blocking,
+    time::{Instant, error::Elapsed, sleep, timeout},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, client};
 use tokio_util::task::AbortOnDropHandle;
@@ -176,7 +181,7 @@ impl Host {
         let (stream, accepted) = tokio::io::duplex(1024);
         let (web, visitor) = (self.web.clone(), visitor(is_outside, is_secure));
         tokio::spawn(async move {
-            connection::serve(accepted, |request| web.answer(request, visitor)).await;
+            let _ = connection::serve(accepted, |request| web.answer(request, visitor)).await;
         });
         stream
     }
@@ -507,6 +512,67 @@ async fn a_service_learns_that_the_visitor_has_ended_a_websocket() {
     }
 }
 
+// r[proxy.upgrade]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_ends_when_the_host_of_its_service_is_gone() {
+    let locket = Locket::new(&[], &[("far.example.org", "workstation", echo().await)]).await;
+    let server = locket.host("server").await;
+    // While nothing drives its runtime, the host is as silent as one without power.
+    let runtime = runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let start = move || (runtime.block_on(locket.host("workstation")), runtime);
+    let (_host, runtime) = spawn_blocking(start).await.unwrap();
+    let (leave, leaves) = oneshot::channel::<()>();
+    let driven = spawn_blocking(move || {
+        let _ = runtime.block_on(leaves);
+        runtime
+    });
+    let mut visitor = server.connect(true, true);
+    open(&mut visitor, "far.example.org").await;
+    assert_eq!(echoed(&mut visitor).await, *b"ping");
+    drop(leave);
+    let runtime = driven.await.unwrap();
+    // The connection between the hosts ends after 30 s.
+    let end = timeout(Duration::from_secs(60), visitor.read_u8()).await.unwrap();
+    assert_eq!(end.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    runtime.shutdown_background();
+}
+
+/// Returns the seconds until the kernel asks the visitor of an accepted connection whether it is
+/// there, if it does.
+#[cfg(target_os = "linux")]
+fn next_probe(accepted: u16, visitor: u16) -> Option<u64> {
+    let table = fs::read_to_string("/proc/net/tcp").unwrap();
+    let port = |address: &str| u16::from_str_radix(address.split(':').nth(1)?, 16).ok();
+    table.lines().find_map(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let is_it = port(fields[1]) == Some(accepted) && port(fields[2]) == Some(visitor);
+        // The kind of the timer, and its time in hundredths of a second.
+        let time = fields[5].strip_prefix("02:").filter(|_| is_it)?;
+        Some(u64::from_str_radix(time, 16).unwrap() / 100)
+    })
+}
+
+// r[proxy.limit]
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_visitor_that_sends_nothing_is_asked_whether_it_is_there() {
+    let locket = Locket::new(&[], &[]).await;
+    let (_task, mut listeners) = listen(locket.host("workstation").await.web);
+    let (_, address) = listeners.recv().await.unwrap();
+    let visitor = TcpStream::connect(address).await.unwrap();
+    let port = visitor.local_addr().unwrap().port();
+    let probe = async {
+        loop {
+            if let Some(time) = next_probe(address.port(), port) {
+                return time;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let time = timeout(Duration::from_secs(10), probe).await.unwrap();
+    assert!((50..=60).contains(&time), "{time}");
+}
+
 // r[proxy.tls]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_service_with_its_own_certificate_receives_the_connection_unread() {
@@ -571,7 +637,7 @@ async fn a_visitor_that_does_not_begin_tls_is_disconnected() {
     let (_visitor, accepted) = tokio::io::duplex(1024);
     let start = Instant::now();
     let ended = server.web.serve_tls(accepted, Some(visitor(true, true))).await;
-    assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(ended.unwrap_err().is::<Elapsed>());
     assert!((HEAD..HEAD * 2).contains(&start.elapsed()));
 }
 

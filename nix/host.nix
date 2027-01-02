@@ -127,6 +127,8 @@ in
           LoadCredential = "locket:${credential}";
           # The daemon ends before the `systemd-run` that waits for the switch.
           KillMode = "mixed";
+          # Each of 1,024 visitors has up to two open files.
+          LimitNOFILE = 8192;
           Restart = "always";
           RestartSec = 5;
           RuntimeDirectory = "locket";

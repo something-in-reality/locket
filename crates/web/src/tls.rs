@@ -9,15 +9,15 @@ use rustls::{ServerConfig, crypto::aws_lc_rs::default_provider, server::Acceptor
 use rustls_acme::{AcmeConfig, ResolvesServerCertAcme, UseChallenge, caches::DirCache};
 use tokio::{
     fs,
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional},
     time::{Instant, timeout_at},
 };
 use tokio_rustls::{LazyConfigAcceptor, StartHandshake};
-use tokio_util::{io::InspectReader, task::AbortOnDropHandle};
+use tokio_util::{either::Either, io::InspectReader, task::AbortOnDropHandle};
 
 use crate::{
     Web,
-    connection::{HEAD, serve, tunnel},
+    connection::{Ended, HEAD, serve},
     proxy::{Visitor, connect},
 };
 
@@ -94,29 +94,29 @@ impl Web {
         &self,
         stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
         visitor: Option<Visitor>,
-    ) -> io::Result<()> {
+    ) -> Result<(), Ended> {
         let end = Instant::now() + HEAD;
         let mut received = Vec::new();
         let stream = InspectReader::new(stream, |bytes| received.extend_from_slice(bytes));
         let start = timeout_at(end, LazyConfigAcceptor::new(Acceptor::default(), stream)).await??;
         let name = start.client_hello().server_name().unwrap_or_default().to_ascii_lowercase();
-        let (hello, stream) = (start.accepted, start.io.into_inner());
-        match (self.target(&name, "/"), visitor) {
-            (Ok((Target::Tls(port), None)), _) => {
-                tunnel(stream, &received, connect(port).await?).await
-            }
+        let (hello, mut stream) = (start.accepted, start.io.into_inner());
+        let mut service = match (self.target(&name, "/"), visitor) {
+            (Ok((Target::Tls(port), None)), _) => Either::Left(connect(port).await?),
             (Ok((Target::Tls(_), Some(host))), Some(_)) => {
-                tunnel(stream, &received, self.stream(host, Protocol::Tls).await?).await
+                Either::Right(self.stream(host, Protocol::Tls).await?)
             }
             (_, Some(visitor)) => {
                 let tls = self.certificates.borrow().get(&name).map(|it| it.tls.clone());
                 let start = StartHandshake::from_parts(hello, stream);
-                let handshake = start.into_stream(tls.ok_or(io::ErrorKind::NotFound)?);
+                let handshake = start.into_stream(tls.ok_or("no address has this name")?);
                 let stream = timeout_at(end, handshake).await??;
-                serve(stream, |request| self.answer(request, visitor)).await;
-                Ok(())
+                return serve(stream, |request| self.answer(request, visitor)).await;
             }
-            _ => Err(io::ErrorKind::NotFound.into()),
-        }
+            _ => return Err("no service of this host has this name".into()),
+        };
+        service.write_all(&received).await?;
+        copy_bidirectional(&mut stream, &mut service).await?;
+        Ok(())
     }
 }

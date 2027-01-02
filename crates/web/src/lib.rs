@@ -104,10 +104,13 @@ impl Web {
 
     /// Serves a stream that another host opens with [`Protocol::Web`] or [`Protocol::Tls`].
     pub async fn serve_host(&self, protocol: Protocol, stream: Stream) {
-        if protocol != Protocol::Tls {
-            connection::serve(stream, |request| self.answer_host(request)).await;
-        } else if let Err(error) = self.serve_tls(stream, None).await {
-            tracing::debug!("a connection with TLS ended: {error}");
+        let served = if protocol == Protocol::Tls {
+            self.serve_tls(stream, None).await
+        } else {
+            connection::serve(stream, |request| self.answer_host(request)).await
+        };
+        if let Err(error) = served {
+            tracing::debug!("the connection of another host ended: {error}");
         }
     }
 

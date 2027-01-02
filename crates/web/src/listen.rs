@@ -10,6 +10,7 @@ use std::{
 
 use locket_net::RELAY;
 use rustls_acme::AcmeConfig;
+use socket2::{SockRef, TcpKeepalive};
 use tokio::{
     net::{TcpListener, TcpSocket},
     task::JoinSet,
@@ -22,6 +23,10 @@ use crate::{Web, connection::serve, proxy::Visitor};
 /// game with a WebSocket and a few connections of the browser each. The log is in this process, and
 /// would have neither files nor memory left without a limit.
 pub(crate) const VISITORS: usize = 1024;
+
+/// Finds the visitors that are gone: the system asks one that has sent nothing for 60 s whether it is
+/// there, and ends the connection if there is no answer.
+const KEEPALIVE: TcpKeepalive = TcpKeepalive::new().with_time(Duration::from_secs(60));
 
 /// Returns a listener. The one at all addresses can be beside the one at the loopback address, which
 /// receives what is sent to that address.
@@ -99,10 +104,14 @@ impl Web {
                 let _permit = permit;
                 let visitor = Visitor { address: address.ip().to_canonical(), is_secure };
                 let _ = stream.set_nodelay(true);
-                if !is_secure {
-                    serve(stream, |request| web.answer(request, visitor)).await;
-                } else if let Err(error) = web.serve_tls(stream, Some(visitor)).await {
-                    tracing::debug!("a connection with TLS ended: {error}");
+                let _ = SockRef::from(&stream).set_tcp_keepalive(&KEEPALIVE);
+                let served = if is_secure {
+                    web.serve_tls(stream, Some(visitor)).await
+                } else {
+                    serve(stream, |request| web.answer(request, visitor)).await
+                };
+                if let Err(error) = served {
+                    tracing::debug!("the connection of a visitor ended: {error}");
                 }
             });
         }

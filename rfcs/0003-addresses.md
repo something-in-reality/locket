@@ -76,10 +76,10 @@ The log is in the same process, and these limits leave it files and memory:
 | streams of a connection between two hosts | 2,048 | More than the visitors, so the log, which uses the same connection, does not wait for them. |
 | TLS handshake | 30 s | |
 | head of a request | 30 s, 64 KiB | The time also ends a connection that waits for its next request. |
-| time in which neither side sends | 5 min | Programs that use WebSockets usually send a ping every 20 to 60 s. |
+| time until a silent visitor is asked whether it is there | 60 s | By TCP keepalive. A visitor that is gone has no connection after at most 15 min. |
 | bodies of requests to apps | 128 MiB together | A further request with a body waits. |
 
-A connection has no limit for its whole duration. It ends when its host is no longer public, or restarts its daemon.
+A connection has no limit for its whole duration, and a WebSocket remains open while nothing is sent. It ends when its visitor or the host of its service is gone, and when the public host is no longer public, or restarts its daemon.
 
 A website that a person visits can make the browser send requests to an address below `localhost`. The browser states the origin of such a request in `Sec-Fetch-Site` or `Origin`, and the proxy rejects it with the status 403.
 
@@ -89,9 +89,9 @@ A website that a person visits can make the browser send requests to an address 
 >
 > `r[proxy.visitor]` A service MUST NOT receive an `X-Forwarded-For` or `X-Forwarded-Proto` that the visitor has sent.
 >
-> `r[proxy.upgrade]` A WebSocket between a visitor and a service MUST remain open while a side sends, and MUST end for both when a side ends it.
+> `r[proxy.upgrade]` A WebSocket between a visitor and a service MUST remain open until a side ends it or is gone, and MUST then end for both.
 >
-> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413. A host MUST NOT have more than 1,024 connections of visitors at a time. It MUST end one on which a TLS handshake or the head of a request takes more than 30 s, or nothing is sent for 5 min.
+> `r[proxy.limit]` A request to an app whose body is larger than 10 MiB MUST be answered with the status 413. A host MUST NOT have more than 1,024 connections of visitors at a time. It MUST end one on which a TLS handshake or the head of a request takes more than 30 s, or whose visitor is gone.
 >
 > `r[proxy.private]` A request from outside the locket MUST NOT reach an app whose address is below `localhost`.
 >
@@ -141,7 +141,7 @@ Every other host publishes only its relay, so whoever knows its endpoint ID does
 - An observer between a host and a relay of the locket sees the endpoint IDs, and can use the relay with the token. A host that was removed can use it too. Neither can read the packets.
 - Whoever knows the endpoint ID of a machine at a cloud can look up its address.
 - A new release of Locket ends every WebSocket, since its daemon restarts.
-- One visitor can occupy all 1,024 connections, for as long as it sends something. The host then answers nobody else, and its log continues.
+- One visitor can occupy all 1,024 connections for as long as it is there. The host then answers nobody else, and its log continues.
 - An app cannot recognize a visitor, and cannot verify a request that is signed in a header, such as a webhook.
 - A link on a website to an address below `localhost` does not work, since the browser marks it like any other request of the site.
 - An app can't accept a WebSocket, since it answers with a whole response.

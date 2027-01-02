@@ -1,6 +1,6 @@
-//! Connections, which carry HTTP/1.1, a WebSocket after it, or the TLS of a service.
+//! Connections, which carry HTTP/1.1, or a WebSocket after it.
 
-use std::{convert::Infallible, error::Error, io, sync::OnceLock, time::Duration};
+use std::{convert::Infallible, error::Error, sync::OnceLock, time::Duration};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
@@ -13,15 +13,13 @@ use hyper::{
     upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional},
-    sync::watch,
-    time::{Instant, sleep_until},
-};
-use tokio_util::io::{InspectReader, InspectWriter};
+use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional};
 
 /// A response, or the status of one without a body.
 pub(crate) type Answer = Result<Response<Contents>, StatusCode>;
+
+/// Why a connection has ended before its sides have ended it.
+pub(crate) type Ended = Box<dyn Error + Send + Sync>;
 
 /// What this host has in memory, or a body that is passed on while it arrives.
 pub(crate) type Contents = Either<Full<Bytes>, Incoming>;
@@ -30,77 +28,17 @@ pub(crate) type Contents = Either<Full<Bytes>, Incoming>;
 /// until the next request on a connection begins. It is the default of hyper.
 pub(crate) const HEAD: Duration = Duration::from_secs(30);
 
-/// The time after which a connection on which nothing is sent ends. Programs that use WebSockets
-/// usually send a ping every 20 to 60 s.
-pub(crate) const IDLE: Duration = Duration::from_mins(5);
-
 /// The size of the buffer of a connection, which the head of a request has to fit in. The buffers
 /// of all visitors have 64 MiB.
 const BUFFER: usize = 64 * 1024;
 
-/// Serves HTTP/1.1 on a stream until a side ends it, or neither has sent anything for [`IDLE`].
+/// Serves HTTP/1.1 on a stream until a side ends it.
 ///
 /// After a response with the status 101, the two sides of the upgrade receive the bytes of each other.
 pub(crate) async fn serve<F: Future<Output = Answer>>(
     stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
     answer: impl Fn(Request<Incoming>) -> F,
-) {
-    let (stream, idle) = observed(stream);
-    tokio::select! {
-        result = exchange(stream, answer) => if let Err(error) = result {
-            tracing::debug!("a connection ended: {error}");
-        },
-        () = idle => {}
-    }
-}
-
-/// Connects a visitor, from whom this host has read the bytes `received`, to a service, until both
-/// sides end or neither has sent anything for [`IDLE`].
-pub(crate) async fn tunnel(
-    visitor: impl AsyncRead + AsyncWrite + Unpin,
-    received: &[u8],
-    mut service: impl AsyncRead + AsyncWrite + Unpin,
-) -> io::Result<()> {
-    let (mut visitor, idle) = observed(visitor);
-    let copy = async {
-        service.write_all(received).await?;
-        copy_bidirectional(&mut visitor, &mut service).await.map(drop)
-    };
-    tokio::select! {
-        result = copy => result,
-        () = idle => Ok(()),
-    }
-}
-
-/// Returns the stream, and a future that waits until nothing has been read from it or written to it
-/// for [`IDLE`].
-fn observed<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: S,
-) -> (impl AsyncRead + AsyncWrite + Unpin + use<S>, impl Future<Output = ()> + use<S>) {
-    let (read, last) = watch::channel(Instant::now());
-    let written = read.clone();
-    let note = |to: watch::Sender<_>| {
-        move |_: &[u8]| {
-            to.send_replace(Instant::now());
-        }
-    };
-    let stream = InspectReader::new(InspectWriter::new(stream, note(written)), note(read));
-    let idle = async move {
-        loop {
-            let end = *last.borrow() + IDLE;
-            if end <= Instant::now() {
-                return;
-            }
-            sleep_until(end).await;
-        }
-    };
-    (stream, idle)
-}
-
-async fn exchange<F: Future<Output = Answer>>(
-    stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    answer: impl Fn(Request<Incoming>) -> F,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
+) -> Result<(), Ended> {
     let upgraded = OnceLock::<(OnUpgrade, OnUpgrade)>::new();
     let service = service_fn(|mut request| {
         let (visitor, answer) = (upgrade::on(&mut request), answer(request));
@@ -161,8 +99,8 @@ pub(crate) fn full(body: impl Into<Bytes>) -> Contents {
 #[cfg(test)]
 mod tests {
     use tokio::{
-        io::{AsyncReadExt, DuplexStream, duplex},
-        time::{sleep, timeout},
+        io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
+        time::{Instant, sleep, timeout},
     };
 
     use super::*;
@@ -179,7 +117,7 @@ mod tests {
                     let to = to.lock().unwrap().take().unwrap();
                     async { pass(to, request).await.map_err(|_| StatusCode::BAD_GATEWAY) }
                 };
-                serve(from, answer).await;
+                let _ = serve(from, answer).await;
             });
         }
         (visitor, service)
@@ -190,9 +128,9 @@ mod tests {
     const ACCEPTED: &[u8] =
         b"HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n";
 
-    // r[proxy.upgrade] r[proxy.limit]
+    // r[proxy.upgrade]
     #[tokio::test(start_paused = true)]
-    async fn a_websocket_lives_while_a_side_sends() {
+    async fn a_websocket_remains_open_while_nothing_is_sent() {
         let (mut visitor, mut service) = connect();
         let mut received = vec![0; 1024];
         visitor.write_all(REQUEST).await.unwrap();
@@ -200,22 +138,11 @@ mod tests {
         service.write_all(ACCEPTED).await.unwrap();
         let length = visitor.read(&mut received).await.unwrap();
         assert!(received[..length].starts_with(b"HTTP/1.1 101 "));
-        // For half a day, only the service sends, and then only the visitor.
-        let quiet = IDLE.mul_f32(0.99);
-        for _ in 0..144 {
-            sleep(quiet).await;
-            service.write_u8(1).await.unwrap();
-            assert_eq!(visitor.read_u8().await.unwrap(), 1);
-        }
-        for _ in 0..144 {
-            sleep(quiet).await;
-            visitor.write_u8(2).await.unwrap();
-            assert_eq!(service.read_u8().await.unwrap(), 2);
-        }
-        let start = Instant::now();
-        assert_eq!(visitor.read(&mut received).await.unwrap(), 0);
-        assert_eq!(service.read(&mut received).await.unwrap(), 0);
-        assert!((quiet..IDLE * 2).contains(&start.elapsed()));
+        sleep(Duration::from_hours(24)).await;
+        service.write_u8(1).await.unwrap();
+        assert_eq!(visitor.read_u8().await.unwrap(), 1);
+        visitor.write_u8(2).await.unwrap();
+        assert_eq!(service.read_u8().await.unwrap(), 2);
     }
 
     #[tokio::test(start_paused = true)]
