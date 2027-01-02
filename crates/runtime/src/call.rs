@@ -31,8 +31,7 @@ use wasmtime_wasi::{
     p3::bindings::clocks::{monotonic_clock, system_clock, types},
 };
 use wasmtime_wasi_http::{
-    Error, RequestOptions, WasiBody, WasiHttp, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks,
-    WasiHttpView,
+    WasiHttp, WasiHttpCtx, WasiHttpCtxView, WasiHttpView, default_hooks,
     p3::{self, bindings::ServicePre},
 };
 
@@ -75,7 +74,6 @@ pub(crate) struct State<L> {
     pub(crate) operations: Operations,
     wasi: WasiCtx,
     http: WasiHttpCtx,
-    hooks: Hooks,
     table: ResourceTable,
     limits: StoreLimits,
 }
@@ -175,7 +173,6 @@ impl<L: Log + 'static> State<L> {
             operations: operations.clone(),
             wasi,
             http,
-            hooks: Hooks,
             table,
             limits,
         };
@@ -379,26 +376,10 @@ impl<L: Send + Sync> WasiView for State<L> {
 
 impl<L: Send + Sync> WasiHttpView for State<L> {
     fn http(&mut self) -> WasiHttpCtxView<'_> {
-        WasiHttpCtxView { ctx: &mut self.http, table: &mut self.table, hooks: &mut self.hooks }
+        // `wasi:http/client`, which would use the hooks, is not linked.
+        WasiHttpCtxView { ctx: &mut self.http, table: &mut self.table, hooks: default_hooks() }
     }
 }
-
-/// Denies `wasi:http/client`, which is not linked.
-struct Hooks;
-
-impl WasiHttpHooks for Hooks {
-    fn send_request(
-        &mut self,
-        _: http::Request<WasiBody>,
-        _: Option<RequestOptions>,
-        _: Transmission,
-    ) -> Box<dyn Future<Output = Result<(http::Response<WasiBody>, Transmission), Error>> + Send>
-    {
-        Box::new(async { Err(Error::HttpRequestDenied) })
-    }
-}
-
-type Transmission = Box<dyn Future<Output = Result<(), Error>> + Send>;
 
 /// The functions of `wasi:clocks/monotonic-clock` that wait. The clock begins in 1970.
 struct Waits;

@@ -5964,11 +5964,14 @@ dependencies = [
  "hyper",
  "pin-project-lite",
  "rustix",
+ "rustls",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
  "wasmtime",
  "wasmtime-wasi",
+ "webpki-roots",
 ]
 
 [[package]]
