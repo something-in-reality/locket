@@ -8,16 +8,16 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, empty},
+    io::{AsyncRead, AsyncReadExt},
     process::Command,
 };
 
-/// Runs a program, and returns its output without the white space at both ends.
+/// Runs a program with an input, and returns its output without the white space at both ends.
 ///
 /// Its error is what the program has printed, or the name and the status if it has printed nothing.
-pub(crate) async fn output(command: &mut Command) -> Result<String> {
+pub(crate) async fn output(command: &mut Command, input: impl AsyncRead) -> Result<String> {
     let program = command.as_std().get_program().display().to_string();
-    let output = run(command, empty(), u64::MAX).await.with_context(|| format!("`{program}`"))?;
+    let output = run(command, input, u64::MAX).await.with_context(|| format!("`{program}`"))?;
     if !output.status.success() {
         match String::from_utf8_lossy(&output.stderr).trim() {
             "" => bail!("`{program}`: {}", output.status),
@@ -62,15 +62,17 @@ async fn first(stream: Option<impl AsyncRead + Unpin>, limit: u64) -> io::Result
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::empty;
+
     use super::*;
 
     #[tokio::test]
     async fn a_program_returns_its_output_or_its_error() {
-        let echo = output(Command::new("echo").arg("output")).await;
+        let echo = output(Command::new("echo").arg("output"), empty()).await;
         assert_eq!(echo.unwrap(), "output");
-        let sh = output(Command::new("sh").args(["-c", "echo no >&2; exit 1"])).await;
+        let sh = output(Command::new("sh").args(["-c", "echo no >&2; exit 1"]), empty()).await;
         assert_eq!(sh.unwrap_err().to_string(), "no");
-        let silent = output(Command::new("sh").args(["-c", "exit 4"])).await;
+        let silent = output(Command::new("sh").args(["-c", "exit 4"]), empty()).await;
         assert_eq!(silent.unwrap_err().to_string(), "`sh`: exit status: 4");
         let mut long = Command::new("sh");
         long.args(["-c", "head -c 3000000 /dev/zero; exit 3"]);
@@ -86,7 +88,7 @@ mod tests {
         ]));
         let cat = run(&mut Command::new("cat"), input, u64::MAX).await;
         assert_eq!(cat.unwrap_err().to_string(), "lost");
-        let missing = output(&mut Command::new("no-such-program")).await;
+        let missing = output(&mut Command::new("no-such-program"), empty()).await;
         assert_eq!(missing.unwrap_err().to_string(), "`no-such-program`");
     }
 }

@@ -77,9 +77,10 @@ in
 pkgs.testers.runNixOSTest {
   name = "guests";
   globalTimeout = 55 * 60;
-  nodes.server = {
+  nodes.server = { config, ... }: {
     imports = [
       ../host-options.nix
+      ./commands.nix
       (import ./no-cache.nix { inherit (import ./image.nix { inherit self pkgs; }) certificates; })
       (import ../guests.nix {
         isDarwin = false;
@@ -131,7 +132,10 @@ pkgs.testers.runNixOSTest {
         "systemd-vmspawn@guest.service"
       ];
       environment.HOME = "/root";
-      path = [ pkgs.git ];
+      path = [
+        config.nix.package
+        pkgs.git
+      ];
       serviceConfig.Type = "oneshot";
       serviceConfig.RemainAfterExit = true;
       script = ''

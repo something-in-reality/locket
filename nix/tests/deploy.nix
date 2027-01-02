@@ -77,17 +77,20 @@ let
               builder = "/bin/sh";
               args = [ "-c" "echo ''${builtins.path { name = "source"; path = ./source; }} > $out" ];
             };
+          locket = read ./description;
+          describe = builtins.mapAttrs (${builtins.readFile ../describe.nix});
         in
         {
-          locket = read ./description;
+          inherit locket;
           packages.${platform}.default =
             if !(builtins.pathExists ./program) then
-              { outPath = "${locket}"; drvPath = (system "program").drvPath; }
+              { type = "derivation"; outPath = "${locket}"; drvPath = (system "program").drvPath; }
             else if builtins.readFile ./program == "other\n" then
-              { outPath = "${other}"; drvPath = (system "program").drvPath; }
+              { type = "derivation"; outPath = "${other}"; drvPath = (system "program").drvPath; }
             else
               derivation { name = "none"; system = "${platform}"; builder = "/bin/sh"; args = [ "-c" "exit 1" ]; };
-          legacyPackages.${platform} = {
+          legacyPackages.${platform} = rec {
+            descriptions = describe { inherit locket apps providers; secrets = { }; } // { hosts = describe hosts; };
             hosts = builtins.mapAttrs (name: _: {
               path = system name;
               derivation = (system name).drvPath;
@@ -125,6 +128,7 @@ let
       imports = [
         "${modulesPath}/profiles/minimal.nix"
         ../state.nix
+        ./commands.nix
       ];
       # The console of the driver's shell. systemd waits for it only for a limited time.
       boot.initrd.kernelModules = [ "virtio_console" ];

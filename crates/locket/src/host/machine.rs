@@ -2,22 +2,18 @@
 
 use std::{
     fs::Permissions,
-    io::{self, BufReader},
+    io,
     os::unix::fs::{PermissionsExt, chown},
     path::{Path, PathBuf},
 };
 
 use anyhow::Result;
-use store::{Build, DerivingPath, Store};
-use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, empty};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::{fs, process::Command};
-use tokio_util::{either::Either, io::SyncIoBridge};
+use tokio_util::either::Either;
 
-use crate::{
-    nix::{store_path, with_store},
-    process::output,
-};
+use crate::process::output;
 
 /// The machine on which Locket runs. Nothing else in `host` reads or changes it.
 pub(crate) trait Machine {
@@ -36,7 +32,7 @@ pub(crate) trait Machine {
     async fn realise(&self, paths: &[PathBuf]) -> Result<()>;
 
     /// Adds the path of an archive to the store.
-    async fn import(&self, archive: impl AsyncRead + Send + Unpin + 'static) -> Result<()>;
+    async fn import(&self, archive: impl AsyncRead) -> Result<()>;
 
     /// Lets a profile lead to a path. The store keeps the paths of its generations.
     async fn set_profile(&self, profile: &str, path: &str) -> Result<()>;
@@ -48,9 +44,7 @@ pub(crate) trait Machine {
     async fn write(&self, path: &Path, contents: &[u8], owner: Option<&str>) -> io::Result<()>;
 
     /// Creates a file that has no name, and is removed when it is closed.
-    fn temporary(
-        &self,
-    ) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Send + Unpin + 'static> {
+    fn temporary(&self) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Unpin> {
         tempfile::tempfile().map(fs::File::from_std)
     }
 }
@@ -69,28 +63,27 @@ pub(crate) struct Native;
 
 impl Machine for Native {
     async fn run(&self, program: &str, arguments: &[&str]) -> Result<String> {
-        output(Command::new(program).args(arguments)).await
+        output(Command::new(program).args(arguments), empty()).await
     }
 
     async fn has(&self, path: &Path) -> Result<bool> {
-        let path = store_path(path)?;
-        with_store(|_| {}, move |store| Ok(store.is_valid(&path)?)).await
+        let check = ["--check-validity", "--print-invalid"];
+        let invalid = output(Command::new("nix-store").args(check).arg(path), empty()).await?;
+        Ok(invalid.is_empty())
     }
 
     async fn realise(&self, paths: &[PathBuf]) -> Result<()> {
-        let paths = paths.iter().map(|path| Ok(DerivingPath::Constant(store_path(path)?)));
-        let paths = paths.collect::<Result<_>>()?;
-        with_store(|_| {}, move |store| Ok(store.realise(&paths)?)).await
+        let mut realise = Command::new("nix-store");
+        output(realise.arg("--realise").args(paths), empty()).await.map(drop)
     }
 
-    async fn import(&self, archive: impl AsyncRead + Send + Unpin + 'static) -> Result<()> {
-        let mut archive = BufReader::new(SyncIoBridge::new(archive));
-        with_store(|_| {}, move |store| Ok(store::import(&store, &mut archive).map(drop)?)).await
+    async fn import(&self, archive: impl AsyncRead) -> Result<()> {
+        output(Command::new("nix-store").arg("--import"), archive).await.map(drop)
     }
 
     async fn set_profile(&self, profile: &str, path: &str) -> Result<()> {
-        let (profile, path) = (PathBuf::from(profile), path.parse()?);
-        with_store(|_| {}, move |store| Ok(store::set_profile(&store, &profile, &path)?)).await
+        fs::create_dir_all(Path::new(profile).parent().unwrap_or(Path::new("/"))).await?;
+        self.run("nix-env", &["--profile", profile, "--set", path]).await.map(drop)
     }
 
     async fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {

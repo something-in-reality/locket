@@ -46,6 +46,7 @@ let
       imports = [
         "${modulesPath}/profiles/minimal.nix"
         ../state.nix
+        ./commands.nix
         (import ./no-cache.nix { inherit (image) certificates; })
       ];
       # The console of the driver's shell. systemd waits for it only for a limited time.

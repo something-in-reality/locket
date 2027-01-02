@@ -3,8 +3,8 @@
 # - `locket`: the configuration, as `nix eval --json .#locket` prints it.
 # - `secrets`: the secrets of all hosts, by their paths below `/run/secrets`.
 # - `legacyPackages.<platform>`: the descriptions `hosts.<name>`, `apps.<name>` and `providers.<name>`, as `locket` on this
-#   platform deploys them. Systems, secrets and components are store paths. Nix expects programs in the output `apps`
-#   of a flake.
+#   platform deploys them. Systems, secrets and components are store paths. `descriptions` has the files with them, which
+#   `locket` reads. Nix expects programs in the output `apps` of a flake.
 # - `packages.<platform>.default`: `locket`, which deploys this configuration.
 # - `nixosConfigurations.<name>` and `darwinConfigurations.<name>`.
 {
@@ -216,13 +216,23 @@ let
       else
         componentOf platform "provider `${name}`" name
     );
+  secrets = lib.concatMapAttrs (_: it: it.config.services.locket.secrets) systems;
+  describe = lib.mapAttrs (import ./describe.nix);
 in
 {
   locket = config;
-  secrets = lib.concatMapAttrs (_: it: it.config.services.locket.secrets) systems;
+  inherit secrets;
   # r[deploy.program]
   packages = lib.mapAttrs (_: packages: { inherit (packages) default; }) self.packages;
-  legacyPackages = lib.mapAttrs (platform: packages: {
+  legacyPackages = lib.mapAttrs (platform: packages: rec {
+    descriptions =
+      describe {
+        locket = config;
+        inherit secrets apps providers;
+      }
+      // {
+        hosts = describe hosts;
+      };
     hosts = lib.mapAttrs hostOf config.hosts;
     # `locket deploy` evaluates them first, before it makes a machine.
     providers = lib.deepSeq checked (lib.mapAttrs (providerOf platform) config.providers);

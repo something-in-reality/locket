@@ -205,7 +205,7 @@ mod tests {
             Ok(())
         }
 
-        async fn import(&self, _: impl AsyncRead + Send + Unpin + 'static) -> Result<()> {
+        async fn import(&self, _: impl AsyncRead) -> Result<()> {
             unreachable!("the caches have each system")
         }
 

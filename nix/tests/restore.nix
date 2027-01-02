@@ -72,6 +72,7 @@ pkgs.testers.runNixOSTest {
             paths = lib.attrValues systems ++ lib.attrValues evaluated;
           })
           ../state.nix
+          ./commands.nix
         ];
         virtualisation.memorySize = 1536;
         # mDNS takes the default route.

@@ -512,7 +512,7 @@ mod tests {
             unreachable!()
         }
 
-        async fn import(&self, _: impl AsyncRead + Send + Unpin + 'static) -> Result<()> {
+        async fn import(&self, _: impl AsyncRead) -> Result<()> {
             unreachable!()
         }
 

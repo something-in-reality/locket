@@ -19,10 +19,10 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use locket_core::{AppName, Encrypted, HostName};
-use tokio::runtime::Runtime;
+use tokio::{runtime::Runtime, select, signal::ctrl_c};
 use tracing_subscriber::{filter::Targets, fmt::layer, prelude::*};
 
 use crate::nix::Nix;
@@ -119,8 +119,16 @@ fn main() -> ExitCode {
     let messages = layer().without_time().with_writer(io::stderr);
     tracing_subscriber::registry().with(messages).with(targets.unwrap_or_default()).init();
     let runtime = Runtime::new().expect("a runtime");
-    let result = runtime.block_on(execute(command));
-    // The threads that still read from the standard input or build end with the process.
+    let result = runtime.block_on(async {
+        select! {
+            // A command that reads from the terminal ends before the next line is reached.
+            biased;
+            result = execute(command) => result,
+            // Ends the processes that the command has started, and removes its directories.
+            _ = ctrl_c() => Err(anyhow!("interrupted")),
+        }
+    });
+    // The threads that still read from the standard input end with the process.
     runtime.shutdown_background();
     result.unwrap_or_else(|error| {
         eprintln!("error: {error:#}");

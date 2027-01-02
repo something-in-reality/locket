@@ -115,6 +115,7 @@ in
         description = "Locket";
         wantedBy = [ "multi-user.target" ];
         unitConfig.RequiresMountsFor = credential;
+        path = [ config.nix.package ];
         environment = {
           LOCKET_SSHD = "/run/sshd.socket";
           LOCKET_PORT = lib.mkIf (port != null) (toString port);
@@ -180,6 +181,7 @@ in
       # `boot-complete.target` starts it in a boot that systemd-boot counts. The unit of a switch starts it.
       locket-connected = {
         description = "Waits until the host has been connected";
+        path = [ config.nix.package ];
         # Its failure keeps the boot from counting as good.
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];
@@ -195,15 +197,6 @@ in
           SuccessExitStatus = "SIGTERM";
         };
       };
-    };
-
-    # `locket` uses the store by the Nix daemon, also in a boot that does not reach `sockets.target`.
-    systemd.sockets.nix-daemon = rec {
-      wantedBy = [
-        "locket.service"
-        "locket-connected.service"
-      ];
-      before = wantedBy;
     };
 
     # The command for whoever deploys from this host.

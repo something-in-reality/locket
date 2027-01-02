@@ -92,7 +92,7 @@ pub(crate) async fn read_secret(path: &str) -> Result<Vec<u8>> {
     if let Some(name) = name.and_then(|name| name.strip_suffix(".secret"))
         && !Path::new(path).exists()
         && let nix = Nix::new()?
-        && let secrets = nix.evaluate::<BTreeMap<String, Secret>>("secrets").await?
+        && let secrets = nix.describe::<BTreeMap<String, Secret>>("secrets").await?
         && let Some(secret) = secrets.get(name)
     {
         return value(name, &secret.source, &nix.configuration().await?, &locket);

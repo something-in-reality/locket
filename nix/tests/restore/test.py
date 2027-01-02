@@ -186,8 +186,6 @@ with subtest("a new disk with the image and the credential joins, and does not s
         workstation.fail("cd /srv/photos && sha256sum --check sums")
         for unit in ["counter", "dynamic", "diary", "multi-user.target", "timers.target"]:
             workstation.fail(f"systemctl is-active {unit}")
-        # `locket` can receive another system.
-        workstation.succeed("systemctl is-active nix-daemon.socket")
         workstation.succeed("systemctl start restic-backups-state")
         workstation.succeed("systemctl show --property=ConditionResult restic-backups-state | grep no")
 

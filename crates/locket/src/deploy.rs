@@ -306,7 +306,7 @@ impl<L: Log> Locket<L> {
 
     /// Evaluates and links the configuration, whose new systems are not built yet.
     async fn check(&self, deployed: &Deployed) -> Result<(Hosts, Linked)> {
-        // Each host is evaluated by a thread of its own.
+        // Each host is evaluated by a process of its own.
         let hosts = self.declared.hosts.keys().map(async |host| {
             anyhow::Ok((host.clone(), self.nix.describe(&format!("hosts.{host}")).await?))
         });

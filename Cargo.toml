@@ -35,10 +35,8 @@ blake3 = "1"
 bytes = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 crc32c = "0.6"
-daemon = { git = "https://github.com/something-in-reality/nyx", rev = "4adc6d99da1865536fdf8e70275c8a7845273cab" }
 data-encoding = "2"
 derive_more = { version = "2", features = ["debug", "display", "from", "into"] }
-flake = { git = "https://github.com/something-in-reality/nyx", rev = "4adc6d99da1865536fdf8e70275c8a7845273cab" }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"
 http-body = "1"
@@ -76,7 +74,6 @@ serde_json = "1"
 serde_path_to_error = "0.1"
 ssh-agent-lib = "0.7.0-rc.0"
 ssh-key = { version = "0.7", default-features = false, features = ["ed25519", "std"] }
-store = { git = "https://github.com/something-in-reality/nyx", rev = "4adc6d99da1865536fdf8e70275c8a7845273cab" }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }

@@ -10,6 +10,7 @@
       sslCertificate = "${certificates}/cache.nixos.org/cert.pem";
       sslCertificateKey = "${certificates}/cache.nixos.org/key.pem";
       locations."/".return = "404";
+      locations."= /nix-cache-info".return = "200 'StoreDir: /nix/store'";
     };
   };
 }

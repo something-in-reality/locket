@@ -657,11 +657,12 @@ impl Machine for Simulated {
         Ok(())
     }
 
-    async fn import(&self, mut archive: impl AsyncRead + Send + Unpin + 'static) -> Result<()> {
+    async fn import(&self, archive: impl AsyncRead) -> Result<()> {
         self.call("import".into()).await;
         let mut path = String::new();
         // Nix makes a path valid before the end of its archive.
-        archive.read_to_string(&mut path).await.expect("the archive is complete");
+        let read = Box::pin(archive).read_to_string(&mut path).await;
+        read.expect("the archive is complete");
         self.world().store.insert(path);
         Ok(())
     }
@@ -691,9 +692,7 @@ impl Machine for Simulated {
         Ok(())
     }
 
-    fn temporary(
-        &self,
-    ) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Send + Unpin + 'static> {
+    fn temporary(&self) -> io::Result<impl AsyncRead + AsyncWrite + AsyncSeek + Unpin> {
         Ok(io::Cursor::new(Vec::new()))
     }
 }
