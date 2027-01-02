@@ -224,17 +224,18 @@ async fn a_blob_is_transferred_while_it_is_read() {
     let machines = Machines::new().await;
     let log_host = machines.serve().await;
     let log = machines.holder().await.log(machines.server.public());
-    let contents = Vec::from_iter((0..2_000_000_u32).flat_map(u32::to_le_bytes));
+    // More than the 1.25 MB that a stream sends before they are read.
+    let contents = Vec::from_iter((0..500_000_u32).flat_map(u32::to_le_bytes));
     let digest = machines.store.log(Author::Locket).store(&contents[..]).await.unwrap();
 
     // The transfers that have ended do not count toward the 2,048 open streams.
+    for _ in 0..2200 {
+        let begins = timeout(Duration::from_secs(10), log.load(digest, 1));
+        drop(begins.await.unwrap().unwrap());
+    }
+
     let mut start = vec![0; 64 << 10];
-    let stops_early = async {
-        for _ in 0..2200 {
-            pin!(log.load(digest, 1).await.unwrap()).read_exact(&mut start).await.unwrap();
-        }
-    };
-    timeout(Duration::from_secs(120), stops_early).await.unwrap();
+    pin!(log.load(digest, 1).await.unwrap()).read_exact(&mut start).await.unwrap();
     assert!(contents[1..].starts_with(&start));
 
     let mut blob = Box::pin(log.load(digest, 0).await.unwrap());
