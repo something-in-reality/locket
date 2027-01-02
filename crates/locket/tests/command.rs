@@ -98,11 +98,11 @@ fn a_new_locket_has_this_machine_and_this_user() {
     assert!(new.status.success(), "{}", text(&new.stderr));
     assert!(text(&new.stderr).starts_with("made the root key "));
     let read = |file: &str| fs::read_to_string(directory.path().join("home").join(file)).unwrap();
-    assert!(read("users/bob.nix").contains("users.users.bob = {"));
+    assert!(read("users/bob/default.nix").contains("users.users.bob = {"));
     let flake = read("flake.nix");
     let host = flake.split_once("hosts.").unwrap().1.split_once(' ').unwrap().0;
     // Each host has its own disks.
-    assert!(!read("modules/base.nix").contains("hardware"));
+    assert!(!read("modules/base/default.nix").contains("hardware"));
     assert!(read(&format!("modules/{host}/hardware.nix")).contains('{'));
     assert!(read(&format!("modules/{host}/default.nix")).contains("system.stateVersion = "));
     assert!(flake.contains("users = [ \"bob\" ];") && !flake.contains("alice"));
