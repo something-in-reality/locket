@@ -25,7 +25,7 @@ with subtest("the hosts of the last release switch to this one"):
     commit("upgrade")
     # r[deploy.program]
     printed = locket("deploy")
-    assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
+    assert re.search(r"^deployment 2\n( +(server|workstation) +\d+ s  switched\n){2}\Z", printed, re.M), printed
     wait_for_systems("upgrade")
 
 with subtest("the log has its events, and an app of the last release answers"):
@@ -37,7 +37,7 @@ with subtest("the log has its events, and an app of the last release answers"):
 with subtest("the installed program deploys the next change"):
     commit("upgraded")
     printed = locket("deploy")
-    assert re.search(r"^deployment 3\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
+    assert re.search(r"^deployment 3\n( +(server|workstation) +\d+ s  switched\n){2}\Z", printed, re.M), printed
     wait_for_systems("upgraded")
     server.succeed("test -e /etc/changed")
     assert comments()[:1] == before, comments()

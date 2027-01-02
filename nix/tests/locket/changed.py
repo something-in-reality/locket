@@ -123,7 +123,7 @@ with subtest("a switch in place removes an app, and a session survives it"):
     requests = [line.split()[:2] for line in internet.succeed("cat /tmp/cloudflare").splitlines()]
     assert requests == [["POST", "zones/1/dns_records/batch"]], requests
     assert locket("diff").startswith("no changes\n")
-    assert re.search(r"^deployment 2\n( +(server|workstation) +switched +\d+ s\n){2}\Z", printed, re.M), printed
+    assert re.search(r"^deployment 2\n( +(server|workstation) +\d+ s  switched\n){2}\Z", printed, re.M), printed
     server.succeed("test -e /etc/changed")
     # r[secret.declared]
     server.succeed("test $(find /run/secrets -type f | sort | xargs | tr ' ' ,) = /run/secrets/mail/admin,/run/secrets/mail/relay")

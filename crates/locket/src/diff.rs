@@ -98,6 +98,16 @@ pub(crate) fn unsaved(ids: &[String], saved: &[Event], now: Timestamp) -> Vec<St
     ids.iter().filter_map(line).collect()
 }
 
+/// Returns what a switch has come to as a text.
+pub(crate) fn outcome(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Switched => "switched".to_owned(),
+        Outcome::Pending => "reboots when nobody is logged in".to_owned(),
+        Outcome::Failed(why) => format!("failed to switch: {why}"),
+        Outcome::CameBack(why) => format!("came back to its previous system: {why}"),
+    }
+}
+
 /// Returns a line for each of the hosts that has not switched to the deployment `number`.
 // r[deploy.outcome]
 pub(crate) fn behind<'a>(
@@ -108,16 +118,12 @@ pub(crate) fn behind<'a>(
     let line = |host: &HostName| {
         let last = switched.iter().find(|event| event.key == Switched::key(host));
         let last = last.and_then(|event| event.decode::<Switched>().ok()?);
-        let (text, reason) = match last.filter(|it| it.number == number).map(|it| it.outcome) {
+        let text = match last.filter(|it| it.number == number).map(|it| it.outcome) {
             Some(Outcome::Switched) => return None,
-            Some(Outcome::Pending) => ("reboots when nobody is logged in", String::new()),
-            Some(Outcome::Failed(why)) => ("failed to switch: ", why),
-            Some(Outcome::CameBack(why)) => ("came back to its previous system: ", why),
-            None => ("has not switched yet", String::new()),
+            Some(it) => strip_str(&outcome(&it)).to_string(),
+            None => "has not switched yet".to_owned(),
         };
-        let reason = strip_str(&reason).to_string();
-        let reason = reason.lines().next().unwrap_or_default();
-        Some(format!("! {:<12} {text}{reason}", host.to_string()))
+        Some(format!("! {:<12} {}", host.to_string(), text.lines().next().unwrap_or_default()))
     };
     hosts.filter_map(line).collect()
 }

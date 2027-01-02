@@ -497,15 +497,7 @@ impl<L: Log> Locket<L> {
                 if number < next.number || !hosts.contains(&host) {
                     continue;
                 }
-                let text = match &outcome {
-                    Outcome::Switched => format!("switched  {seconds} s"),
-                    Outcome::Pending => "reboots when nobody is logged in".to_owned(),
-                    Outcome::Failed(why) => format!("failed to switch  {seconds} s: {why}"),
-                    Outcome::CameBack(why) => {
-                        format!("came back to its previous system  {seconds} s: {why}")
-                    }
-                };
-                print(format!("  {host:width$}  {text}"));
+                print(format!("  {host:width$}  {seconds:>3} s  {}", diff::outcome(&outcome)));
                 if outcome == Outcome::Pending {
                     pending.insert(host);
                 } else {
@@ -890,10 +882,10 @@ mod tests {
         assert!(!succeeded);
         let expected = [
             "  laptop  offline, switches when it connects",
-            "  mail    reboots when nobody is logged in",
-            "  web     reboots when nobody is logged in",
-            "  mail    came back to its previous system  0 s: no boot",
-            "  server  switched  0 s",
+            "  mail      0 s  reboots when nobody is logged in",
+            "  web       0 s  reboots when nobody is logged in",
+            "  mail      0 s  came back to its previous system: no boot",
+            "  server    0 s  switched",
         ];
         assert_eq!(lines.take(), expected);
 

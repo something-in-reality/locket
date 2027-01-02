@@ -22,8 +22,8 @@ with subtest("a host with another switch inhibitor waits until nobody is logged 
     changes = locket("diff")
     assert re.findall(r"^~ (\S+) .*; restarts$", changes, re.M) == ["server"], changes
     printed = locket("deploy")
-    assert re.search(r"server +reboots when nobody is logged in", printed), printed
-    assert re.search(r"workstation +switched", printed), printed
+    assert re.search(r"server .*reboots when nobody is logged in", printed), printed
+    assert re.search(r"workstation .*switched", printed), printed
     assert workstation.succeed(watched) != since, "the watch has not started with the switch"
     server.sleep(duration=dt.timedelta(seconds=20))
     server.succeed(f"test $(readlink -f /run/current-system) = {before}")
