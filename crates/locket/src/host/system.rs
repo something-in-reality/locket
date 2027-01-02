@@ -399,27 +399,21 @@ pub(crate) async fn decrypt_secrets(
 // r[host.units]
 /// Publishes the units that have failed. An event keeps the reason of the first failure.
 pub(crate) async fn publish_failed(machine: &impl Machine, host: &HostName, log: &impl Log) {
-    let mut published = None;
     loop {
         sleep(Duration::from_secs(10)).await;
         let Some(units) = logged(failed_units(machine).await) else { continue };
-        if published.as_ref() != Some(&units) {
-            tracing::info!("failed units: {units:?}");
-            let current = log.read(&[FailedUnit::key(host)], None).await.events;
-            let mut failures = BTreeMap::new();
-            for unit in &units {
-                let id = format!("{host}/{unit}");
-                let first = current.iter().find(|event| event.key.id() == id);
-                let failure = match first.map(Event::decode) {
-                    Some(Ok(Some(failure))) => failure,
-                    _ => FailedUnit { reason: end(&journal(machine, unit).await) },
-                };
-                failures.insert(id, failure);
-            }
-            publish(log, &host.to_string(), failures).await;
-            tracing::info!("published the failed units");
-            published = Some(units);
+        let current = log.read(&[FailedUnit::key(host)], None).await.events;
+        let mut failures = BTreeMap::new();
+        for unit in units {
+            let id = format!("{host}/{unit}");
+            let first = current.iter().find(|event| event.key.id() == id);
+            let failure = match first.map(Event::decode) {
+                Some(Ok(Some(failure))) => failure,
+                _ => FailedUnit { reason: end(&journal(machine, &unit).await) },
+            };
+            failures.insert(id, failure);
         }
+        publish(log, &host.to_string(), failures).await;
     }
 }
 

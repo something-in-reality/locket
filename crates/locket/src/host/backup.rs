@@ -76,7 +76,6 @@ pub(super) async fn serve(
 
 /// Publishes the last backup of this host and its last copy of the storage.
 pub(super) async fn publish_saved(machine: &impl Machine, host: &HostName, log: &impl Log) {
-    let mut published = BTreeMap::new();
     loop {
         let mut saved = BTreeMap::new();
         for (name, id) in [("backup", host.to_string()), ("mirror", format!("{host}/mirror"))] {
@@ -84,10 +83,7 @@ pub(super) async fn publish_saved(machine: &impl Machine, host: &HostName, log: 
             let value = file.and_then(|file| serde_json::from_slice::<Saved>(&file).ok());
             saved.extend(value.map(|value| (id, value)));
         }
-        if saved != published {
-            publish(log, &host.to_string(), saved.clone()).await;
-            published = saved;
-        }
+        publish(log, &host.to_string(), saved).await;
         sleep(Duration::from_secs(10)).await;
     }
 }
