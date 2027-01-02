@@ -18,7 +18,7 @@ use iroh::{
     EndpointAddr, RelayMap, RelayMode, TransportAddr,
     address_lookup::MemoryLookup,
     endpoint::{
-        self, Path, PortmapperConfig,
+        self, PathId, PortmapperConfig,
         presets::{self, Preset},
     },
     protocol::Router,
@@ -34,7 +34,7 @@ use locket_net::{Net, Protocol, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     join,
-    net::UdpSocket,
+    net::{TcpListener, UdpSocket},
     runtime::Builder,
     sync::oneshot,
     time::{sleep, timeout},
@@ -403,15 +403,21 @@ async fn the_first_connection_uses_the_address_of_a_host_if_it_answers() {
     let host = machines.serve().await;
     let id = host.net.endpoint().id();
     host.net.endpoint().online().await;
-    // The firewall of a cloud drops what arrives at the other address.
-    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let open = host.net.endpoint().bound_sockets()[0];
-    for (address, is_direct) in [(open, true), (silent.local_addr().unwrap(), false)] {
-        let addresses = [TransportAddr::Relay(relay.clone()), TransportAddr::Ip(address)];
+    // A relay that is down, and an address at which the firewall of a cloud drops what arrives.
+    let down = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let down = format!("http://{}", down.local_addr().unwrap()).parse().unwrap();
+    let closed = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    // Each time, only one of the two answers.
+    for (relay, address, is_direct) in
+        [(down, open, true), (relay, closed.local_addr().unwrap(), false)]
+    {
+        let addresses = [TransportAddr::Relay(relay), TransportAddr::Ip(address)];
         machines.addresses.set_endpoint_info(EndpointAddr::from_parts(id, addresses));
         let laptop = machines.host(&SecretKey::generate()).await;
         let connection = laptop.endpoint().connect(id, b"locket/1").await.unwrap();
-        let first = connection.paths().iter().find(Path::is_selected).map(|it| it.is_ip());
+        // The path of the handshake. iroh then looks for a better one.
+        let first = connection.paths().get(PathId::ZERO).map(|it| it.is_ip());
         assert_eq!(first, Some(is_direct));
     }
 }
