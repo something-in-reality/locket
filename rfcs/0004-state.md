@@ -62,10 +62,10 @@ A host can run another one as a virtual machine, a guest. The guest is declared 
 
 ```nix
 # modules/server.nix
-services.locket.guests.workstation = { memory = 4; cores = 2; disk = 40; };
+services.locket.guests.workstation = { memory = 4; disk = 40; };
 ```
 
-On NixOS, this makes its disk and starts it. On a Mac, the user writes `disk.raw` with the commands above to `~/.hypervisor/workstation/`, and starts the guest in the app Hypervisor.
+On NixOS, this makes its disk and starts it. On a Mac, this writes the two values for the app Hypervisor. The user writes `disk.raw` with the commands above to `~/.hypervisor/workstation/`, and starts the guest in the app.
 
 ## Reference-level explanation
 
@@ -146,7 +146,7 @@ If the service fails, the timer starts it again 5 minutes after its end. It cont
 
 ### Guests
 
-`services.locket.guests.<name>` has the memory and the size of the disk in GiB, and the number of virtual CPUs, which the runner decides if it is not set. The name is that of a host with the same platform.
+`services.locket.guests.<name>` has the memory and the size of the disk in GiB. It says nothing of the program that runs the guest, which decides the number of virtual CPUs: `systemd-vmspawn` gives one, and Hypervisor all but two of the cores of the Mac. The name is that of a host with the same platform.
 
 On NixOS, the runner is the unit `systemd-vmspawn@<name>.service` of systemd, which starts QEMU with UEFI. The disk is `/var/lib/machines/<name>.raw`, where `machinectl` lists it, also after the guest is no longer declared. The directory is kept and not in a backup, since the guest has its own. If there is none, the unit makes it with `systemd-repart` from the definitions of the partitions of the image, beside its place, and then renames it. The system of the host thus references the system of the image, most of which a public cache has, and not the file of the image.
 
@@ -160,7 +160,7 @@ QEMU opens the connections of the guest (its network in user mode), so the host 
 
 A guest that is no longer declared is stopped, and its disk remains until the user deletes it. If another host declares it, it starts there from a new disk, and restores its state. Two limits remain. While the host that ran it is offline, the guest continues to run there, so two machines have its key. If the guest moves back later, it starts from its old disk, with the state that it had when it left. A switch does not restart a guest: another size holds from its next start.
 
-On nix-darwin, the app Hypervisor is the runner. Its module writes the memory and the size of the disk to the `config.toml` of the guest, and Locket neither starts nor stops it. A Mac builds its own system and can't build a system of Linux, so Locket does not make the disk. The number of CPUs can't be set, as Hypervisor gives a guest all but two cores of the Mac.
+On nix-darwin, the app Hypervisor is the runner. Locket sets its option `services.hypervisor.guests.<name>`, and the module of the app writes the memory and the size of the disk to the `config.toml` of the guest, which reads it when it starts. The app makes a disk larger and never smaller. Locket neither starts nor stops the guest, and does not have its credential there. A Mac builds its own system and can't build a system of Linux, so Locket does not make the disk. A module sets what only Hypervisor has, such as the microphone, in the option of Hypervisor.
 
 ### Repository
 

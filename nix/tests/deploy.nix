@@ -299,7 +299,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("names what is not saved"):
         diff = alice("locket diff")
-        assert "no changes\n! laptop       never saved\n! laptop/mirror never saved\n" in diff, diff
+        assert "! server       has not switched yet\n! laptop       never saved\n! laptop/mirror never saved\n" in diff, diff
         laptop.succeed("echo 1 > /home/alice/notes")
         laptop.succeed("systemctl start restic-backups-state", timeout=long)
         laptop.succeed("systemctl start mirror", timeout=long)

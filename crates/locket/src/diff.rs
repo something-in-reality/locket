@@ -5,8 +5,9 @@ use std::{
     path::PathBuf,
 };
 
+use anstream::adapter::strip_str;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
-use locket_core::{App, Digest, Event, Saved, System};
+use locket_core::{App, Digest, Event, HostName, Outcome, Record, Saved, Switched, System};
 use locket_runtime::World;
 
 use crate::nix::short;
@@ -86,7 +87,7 @@ fn changes(old: &Parts, new: &Parts) -> String {
 // r[backup.age]
 pub(crate) fn unsaved(ids: &[String], saved: &[Event], now: Timestamp) -> Vec<String> {
     let line = |id: &String| {
-        let last = saved.iter().find(|event| event.key.id() == *id);
+        let last = saved.iter().find(|event| event.key == Saved::key(id));
         let last = last.and_then(|event| event.decode::<Saved>().ok()?);
         let Some(Saved { time, .. }) = last else { return Some(format!("! {id:<12} never saved")) };
         let time = Timestamp::from_second(time.try_into().ok()?).ok()?;
@@ -97,9 +98,33 @@ pub(crate) fn unsaved(ids: &[String], saved: &[Event], now: Timestamp) -> Vec<St
     ids.iter().filter_map(line).collect()
 }
 
+/// Returns a line for each of the hosts that has not switched to the deployment `number`.
+// r[deploy.outcome]
+pub(crate) fn behind<'a>(
+    hosts: impl Iterator<Item = &'a HostName>,
+    switched: &[Event],
+    number: u64,
+) -> Vec<String> {
+    let line = |host: &HostName| {
+        let last = switched.iter().find(|event| event.key == Switched::key(host));
+        let last = last.and_then(|event| event.decode::<Switched>().ok()?);
+        let (text, reason) = match last.filter(|it| it.number == number).map(|it| it.outcome) {
+            Some(Outcome::Switched) => return None,
+            Some(Outcome::Pending) => ("reboots when nobody is logged in", String::new()),
+            Some(Outcome::Failed(why)) => ("failed to switch: ", why),
+            Some(Outcome::CameBack(why)) => ("came back to its previous system: ", why),
+            None => ("has not switched yet", String::new()),
+        };
+        let reason = strip_str(&reason).to_string();
+        let reason = reason.lines().next().unwrap_or_default();
+        Some(format!("! {:<12} {text}{reason}", host.to_string()))
+    };
+    hosts.filter_map(line).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use locket_core::{Archive, Author, Encoded, Position, Record, SecretKey};
+    use locket_core::{Archive, Author, Encoded, Position, SecretKey};
 
     use super::*;
 

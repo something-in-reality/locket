@@ -32,7 +32,6 @@ in
     default = { };
     example.vm = {
       memory = 4;
-      cores = 2;
       disk = 40;
     };
     type = lib.types.attrsOf (
@@ -40,11 +39,6 @@ in
         options = {
           memory = size "The memory in GiB.";
           disk = size "The size of the disk in GiB. A disk that is larger keeps its size.";
-          cores = lib.mkOption {
-            type = lib.types.nullOr lib.types.ints.positive;
-            default = null;
-            description = "The number of virtual CPUs, which the runner decides if it is not set.";
-          };
         };
       }
     );
@@ -57,10 +51,6 @@ in
           {
             assertion = guests == { } || options.services ? hypervisor.guests;
             message = "a guest needs the app Hypervisor with its option `guests`: import `hypervisor.darwinModules.default`";
-          }
-          {
-            assertion = lib.all (guest: guest.cores == null) (lib.attrValues guests);
-            message = "Hypervisor gives each guest all but two cores of the Mac: remove `cores` from `services.locket.guests`";
           }
         ];
       }
@@ -113,7 +103,6 @@ in
                   (lib.concatStringsSep " " [
                     "${config.systemd.package}/bin/systemd-vmspawn --quiet --register=yes --keep-unit --machine=${name}"
                     "--grow-image=${toString guest.disk}G --ram=${toString guest.memory}G"
-                    (lib.optionalString (guest.cores != null) "--cpus=${toString guest.cores}")
                     "--network-user-mode --console=read-only --notify-ready=no --pass-ssh-key=no"
                   ])
                 ];
