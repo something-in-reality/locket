@@ -16,7 +16,7 @@ let
   platform = pkgs.stdenv.hostPlatform.system;
 
   # The last release. It is no input of the flake, which a user of Locket would have in `flake.lock`.
-  release = builtins.getFlake "github:something-in-reality/locket/b4ee7f9201b6279ea9bcb4874eb45808cc887201"; # v0.13.0
+  release = builtins.getFlake "github:something-in-reality/locket/895efae64e1d305b452a677c84b1b5743010a26b"; # v0.14.0
 
   # They are the same for each release.
   inherit (import ./image.nix { inherit self pkgs; }) certificates;

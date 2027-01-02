@@ -2599,7 +2599,7 @@ dependencies = [
 
 [[package]]
 name = "locket"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anstream",
  "anyhow",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "locket-cloudflare"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "locket-provider",
  "serde",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "locket-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "aes-siv",
  "blake3",
@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "locket-github"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "locket-provider",
  "serde",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "locket-google-cloud"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "locket-provider",
  "serde",
@@ -2695,7 +2695,7 @@ dependencies = [
 
 [[package]]
 name = "locket-log"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2723,7 +2723,7 @@ dependencies = [
 
 [[package]]
 name = "locket-net"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -2744,14 +2744,14 @@ dependencies = [
 
 [[package]]
 name = "locket-protocol"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "locket-provider"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "locket-core",
  "serde",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "locket-runtime"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2793,7 +2793,7 @@ dependencies = [
 
 [[package]]
 name = "locket-switch"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "locket-core",
  "locket-protocol",
@@ -2802,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "locket-web"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bytes",
  "derive_more",
